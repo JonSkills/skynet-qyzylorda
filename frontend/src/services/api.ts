@@ -3,9 +3,12 @@ import type {
   AIAnalysis,
   AnalyticsSummary,
   CallOut,
+  ClosureOut,
   IncidentOut,
   MapObjects,
   Recommendation,
+  RouteOptionsResponse,
+  RouteRecalc,
   ShiftReport,
   ShiftSummary,
   SimState,
@@ -82,6 +85,14 @@ export const api = {
     reports: () => http<ShiftReport[]>("GET", "/api/incidents/reports"),
     dispatchAll: (id: number) =>
       http<{ dispatched: number[]; warnings: string[] }>("POST", `/api/incidents/${id}/dispatch-all`),
+    routeOptions: (incidentId: number, unitId?: number) =>
+      http<RouteOptionsResponse>("GET", `/api/incidents/${incidentId}/route-options${unitId ? `?unit_id=${unitId}` : ""}`),
+    selectRoute: (dispatchId: number, points: [number, number][], mode: string) =>
+      http<{ ok: boolean; dispatch_id: number; distance_m: number; eta_sec: number; mode: string }>(
+        "POST",
+        `/api/incidents/dispatches/${dispatchId}/select-route`,
+        { points, mode }
+      ),
   },
 
   units: {
@@ -122,6 +133,9 @@ export const api = {
     speed: (multiplier: number) => http<SimState>("POST", "/api/simulation/speed", { multiplier }),
     reset: () => http<SimState>("POST", "/api/simulation/reset"),
     sync: () => http<SyncPayload>("GET", "/api/simulation/sync"),
+    closures: () => http<{ closures: ClosureOut[]; count: number }>("GET", "/api/simulation/closures"),
+    closeRoad: (body: { dispatch_id?: number; point?: [number, number]; message?: string }) =>
+      http<{ closure: ClosureOut; recalculated: RouteRecalc[] }>("POST", "/api/simulation/close-road", body),
   },
 
   demo: {

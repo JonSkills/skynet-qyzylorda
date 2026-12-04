@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BookOpen, ChevronDown, ChevronUp, Cpu, GraduationCap, PanelBottom, PanelLeft, PanelRight, Radar, Wifi, WifiOff } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, Cpu, GraduationCap, PanelBottom, PanelLeft, PanelRight, Radar, Route as RouteIcon, Wifi, WifiOff } from "lucide-react";
 import { setBottomOpen, setHelpOpen, setLeftOpen, setRightOpen, setTutorialOpen, useApp } from "../store";
 import { connect, disconnect } from "../services/websocket";
 
@@ -74,6 +74,14 @@ export default function TopBar() {
         </span>
         <span className={`px-2 py-0.5 rounded bg-cc-panel2 border border-cc-border ${simColor}`}>
           SIM <b>{sim.state.toUpperCase()}</b> · {sim.speed}x · T+{Math.floor(sim.sim_clock_sec)}s
+        </span>
+        <span
+          className="px-2 py-0.5 rounded bg-cc-panel2 border border-cc-border text-slate-300"
+          title="Движок маршрутизации: OSRM (если настроен) или локальный граф DEMO-дорожной сети Кызылорды"
+        >
+          <RouteIcon size={10} className="inline mr-1 text-cyan-400" />
+          ROUTING <b className="text-cyan-300">{sim.routing?.engine === "OSRM" ? "OSRM" : sim.routing ? "ROAD GRAPH" : "…"}</b>
+          {sim.routing?.edges ? <span className="text-slate-500"> · {sim.routing.edges} seg</span> : null}
         </span>
       </div>
 

@@ -31,6 +31,31 @@ body,
   font-size: 14px;
 }
 
+/* --- landing screen background --- */
+.landing-grid {
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 90% 80% at 50% 45%, black 30%, transparent 75%);
+}
+.landing-glow {
+  background: radial-gradient(ellipse 60% 45% at 50% 42%, rgba(37, 99, 235, 0.14), transparent 70%);
+}
+.landing-radar {
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, rgba(34, 211, 238, 0.16), transparent 22%, transparent 100%);
+  animation: landing-radar-spin 7s linear infinite;
+}
+@keyframes landing-radar-spin {
+  to {
+    transform: translateX(-50%) rotate(360deg);
+  }
+}
+.landing-glow-text {
+  text-shadow: 0 0 28px rgba(34, 211, 238, 0.55);
+}
+
 * {
   scrollbar-width: thin;
   scrollbar-color: #24365c #0a111f;
@@ -146,6 +171,21 @@ body,
 }
 .skn-blink {
   animation: skn-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes skn-closure-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);
+  }
+  70% {
+    box-shadow: 0 0 0 12px rgba(239, 68, 68, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+  }
+}
+.skn-closure-marker {
+  animation: skn-closure-pulse 1.6s ease-out infinite;
 }
 
 @keyframes skn-slidein {

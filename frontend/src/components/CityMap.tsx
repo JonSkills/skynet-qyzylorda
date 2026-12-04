@@ -70,6 +70,15 @@ function bridgeIcon() {
   });
 }
 
+function closureIcon() {
+  return L.divIcon({
+    className: "",
+    html: `<div class="skn-closure-marker" style="width:22px;height:22px;border-radius:50%;background:rgba(127,29,29,.9);border:2px solid #ef4444;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:12px">✕</div>`,
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+  });
+}
+
 function FlyToSelected() {
   const map = useMap();
   const { selectedIncidentId, incidents } = useApp();
@@ -174,7 +183,7 @@ function PickedMarker() {
 }
 
 export default function CityMap() {
-  const { map, incidents, units, selectedIncidentId, pickMode, pickedPoint } = useApp();
+  const { map, incidents, units, selectedIncidentId, pickMode, pickedPoint, closures, routeOptions, selectedRouteLabel } = useApp();
   const [layersOpen, setLayersOpen] = useState(false);
   const { ref: boxRef, ready } = useMapBoxReady();
   const [mapKey, setMapKey] = useState(0);
@@ -192,6 +201,8 @@ export default function CityMap() {
     districts: true,
     bridges: true,
     routes: true,
+    closures: true,
+    routeOpts: true,
   });
   const toggle = (k: keyof typeof vis) => setVis((v) => ({ ...v, [k]: !v[k] }));
 
@@ -244,6 +255,13 @@ export default function CityMap() {
   }, [incidents, units]);
 
   const showDistricts = true; // districts always on (context)
+
+  // route options overlay (Route A/B/C) for the selected incident
+  const showOpts =
+    vis.routeOpts &&
+    routeOptions &&
+    selectedIncidentId != null &&
+    routeOptions.incident_id === selectedIncidentId;
 
   return (
     <div ref={boxRef} className={`relative rounded border border-cc-border overflow-hidden bg-[#070d18] w-full h-full min-h-[220px] ${pickMode ? "cursor-crosshair" : ""}`}>
@@ -307,6 +325,46 @@ export default function CityMap() {
               positions={r.positions}
               pathOptions={{ color: r.color, weight: 3, opacity: 0.9, dashArray: "8 8" }}
             />
+          ))}
+
+        {/* Route A/B/C comparison (SMART ROUTING) */}
+        {showOpts &&
+          routeOptions.options.map((o) => {
+            const selected = selectedRouteLabel === o.label;
+            return (
+              <Polyline
+                key={`opt${o.label}`}
+                positions={o.points}
+                pathOptions={
+                  selected
+                    ? { color: "#22d3ee", weight: 4, opacity: 0.95, dashArray: undefined }
+                    : { color: o.recommended ? "#67e8f9" : "#475569", weight: 2, opacity: o.recommended ? 0.75 : 0.5, dashArray: "4 8" }
+                }
+              />
+            );
+          })}
+
+        {/* DEMO road closures */}
+        {vis.closures &&
+          closures.map((c) => (
+            <span key={`cl${c.id}`}>
+              {c.geo.map((seg, i) => (
+                <Polyline
+                  key={`${c.id}-${i}`}
+                  positions={seg}
+                  pathOptions={{ color: "#ef4444", weight: 7, opacity: 0.85, lineCap: "round" }}
+                />
+              ))}
+              <Marker position={c.point} icon={closureIcon()} zIndexOffset={800}>
+                <Popup>
+                  <b style={{ color: "#fca5a5" }}>{c.id} · ПЕРЕКРЫТИЕ (DEMO)</b>
+                  <br />
+                  {c.message}
+                  <br />
+                  <span style={{ color: "#94a3b8" }}>источник: {c.source} · t={c.created_at_clock}с</span>
+                </Popup>
+              </Marker>
+            </span>
           ))}
 
         {vis.incidents &&
@@ -390,6 +448,8 @@ export default function CityMap() {
               <LayerCheckbox label="Мосты" checked={vis.bridges} onChange={() => toggle("bridges")} />
               <LayerCheckbox label="Объекты" checked={vis.infrastructure} onChange={() => toggle("infrastructure")} />
               <LayerCheckbox label="Маршруты" checked={vis.routes} onChange={() => toggle("routes")} />
+              <LayerCheckbox label="Перекрытия" checked={vis.closures} onChange={() => toggle("closures")} />
+              <LayerCheckbox label="Варианты маршрута" checked={vis.routeOpts} onChange={() => toggle("routeOpts")} />
             </div>
             <div className="mt-1.5 pt-1.5 border-t border-cc-border text-[9px] text-slate-500">
               DEMO-геометрия · не для навигации
@@ -406,6 +466,12 @@ export default function CityMap() {
       {!pickMode && pickedPoint && (
         <div className="absolute top-2 left-2 z-[1000] bg-cc-panel/90 border border-cc-border text-[10px] text-slate-300 px-2 py-1 rounded">
           Точка: {pickedPoint[0].toFixed(4)}, {pickedPoint[1].toFixed(4)} <span className="text-cyan-400">(DEMO)</span>
+        </div>
+      )}
+      {closures.length > 0 && (
+        <div className="absolute top-10 left-2 z-[1000] bg-red-950/90 border border-red-500/60 text-red-300 text-[10px] px-2 py-1 rounded flex items-center gap-1.5 skn-blink">
+          <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
+          ПЕРЕКРЫТИЙ ДОРОГ: {closures.length} (DEMO)
         </div>
       )}
       <div className="absolute bottom-6 left-2 z-[1000] bg-cc-panel/80 border border-cc-border text-[9px] text-slate-500 px-2 py-1 rounded max-w-[46%] hidden md:block">

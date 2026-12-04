@@ -139,6 +139,73 @@ export interface SimState {
   speed: number;
   sim_clock_sec: number;
   running_units: number;
+  closures?: number;
+  routing?: RoutingStatus;
+}
+
+export interface RoutingStatus {
+  engine: string;
+  osrm_configured: boolean;
+  nodes?: number;
+  edges?: number;
+  demo: boolean;
+}
+
+export interface ClosureOut {
+  id: string;
+  point: [number, number];
+  geo: [number, number][][]; // list of segments [[lat,lng],[lat,lng]]
+  message: string;
+  source: string;
+  demo: boolean;
+  created_at_clock: number;
+}
+
+export interface RouteOption {
+  label: string;
+  mode: string;
+  points: [number, number][];
+  distance_m: number;
+  time_sec: number;
+  recommended: boolean;
+}
+
+export interface RouteOptionsResponse {
+  incident_id: number;
+  unit_id: number;
+  unit_name: string;
+  unit_type: string;
+  from: [number, number];
+  to: [number, number];
+  options: RouteOption[];
+  routing: RoutingStatus;
+}
+
+export interface RouteRecalc {
+  dispatch_id: number;
+  unit_id: number;
+  unit_name: string;
+  unit_type: string;
+  incident_id: number;
+  closure_id: string;
+  old_route: [number, number][];
+  new_route: [number, number][];
+  old_remaining_m: number;
+  new_distance_m: number;
+  old_eta_sec: number | null;
+  new_eta_sec: number | null;
+  message: string;
+}
+
+export type GuidedStatus = "idle" | "running" | "stopped" | "done" | "error";
+
+export interface GuidedState {
+  active: boolean;
+  status: GuidedStatus;
+  step: number;
+  totalSteps: number;
+  caption: string;
+  error: string | null;
 }
 
 export interface MapObjectProps {

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { GraduationCap, LayoutList } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import TopBar from "../components/TopBar";
+import GuidedDemoBar from "../components/GuidedDemoBar";
 import StatCards from "../components/StatCards";
 import IncomingCalls from "../components/IncomingCalls";
 import IncidentList from "../components/IncidentList";
@@ -16,7 +18,8 @@ import MissionResultModal from "../components/MissionResultModal";
 import ToastStack from "../components/ToastStack";
 import Tutorial from "../components/Tutorial";
 import HelpModal from "../components/HelpModal";
-import { bootstrap, clearMission, hasSeenTutorial, setBottomOpen, setLeftOpen, setRightOpen, setTutorialOpen, useApp } from "../store";
+import { startGuidedDemo } from "../services/guidedDemo";
+import { bootstrap, clearMission, getState, hasSeenTutorial, setBottomOpen, setLeftOpen, setRightOpen, setTutorialOpen, useApp } from "../store";
 
 type Tab = "calls" | "incidents" | "dispatch" | "units" | "events";
 
@@ -29,7 +32,8 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 export default function Dashboard() {
-  const { leftOpen, rightOpen, bottomOpen } = useApp();
+  const { leftOpen, rightOpen, bottomOpen, guided } = useApp();
+  const [searchParams] = useSearchParams();
   const [wide, setWide] = useState(() => window.matchMedia("(min-width: 1024px)").matches);
   const [tab, setTab] = useState<Tab>("calls");
   const [showOnboard, setShowOnboard] = useState(() => !hasSeenTutorial());
@@ -47,12 +51,22 @@ export default function Dashboard() {
     };
   }, []);
 
+  // ?guided=1 — auto-start the one-button demo
+  useEffect(() => {
+    if (searchParams.get("guided") === "1" && !getState().guided.active) {
+      const t = window.setTimeout(() => startGuidedDemo(), 600);
+      return () => window.clearTimeout(t);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
   return (
     <div className="h-screen flex flex-col bg-cc-bg text-slate-200 overflow-hidden">
       <TopBar />
+      <GuidedDemoBar />
       <StatCards />
 
-      {showOnboard && (
+      {showOnboard && !guided.active && (
         <div className="mx-2 mt-1.5 shrink-0 flex items-center gap-2 px-3 py-1.5 rounded bg-cyan-500/10 border border-cyan-500/40 text-[11px] text-cyan-200">
           <GraduationCap size={14} className="shrink-0" />
           <span className="flex-1 min-w-0 truncate">

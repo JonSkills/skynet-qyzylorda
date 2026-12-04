@@ -73,7 +73,16 @@ class SimulationEngine:
         self._scheduled = []
 
     def state_out(self) -> dict:
-        return {"state": self.state, "speed": self.speed, "sim_clock_sec": round(self.clock, 1), "running_units": 0, "closures": len(self.closures)}
+        from .gis_engine import routing_status
+
+        return {
+            "state": self.state,
+            "speed": self.speed,
+            "sim_clock_sec": round(self.clock, 1),
+            "running_units": 0,
+            "closures": len(self.closures),
+            "routing": routing_status(),
+        }
 
     # ---------------- road closures (DEMO) ----------------
     def blocked_edges(self) -> frozenset:
@@ -372,6 +381,11 @@ class SimulationEngine:
                     select(Dispatch).where(Dispatch.incident_id == inc.id, Dispatch.status == "en_route")
                 ).all()
                 msg = p.get("message", "Дорога перекрыта — маршрут пересчитан")
+                # One closure per road_block event (deterministic, single visible
+                # marker). Pick the en_route dispatch with the most remaining
+                # distance so the recalculation is the most visible on the map.
+                best = None
+                best_remaining = -1.0
                 for d in en_route:
                     unit = db.get(Unit, d.unit_id)
                     if not unit:
@@ -379,16 +393,20 @@ class SimulationEngine:
                     pts = json.loads(d.route_points or "[]")
                     if len(pts) < 2 or not (d.distance_m or 0.0):
                         continue
-                    # place the closure ~40% ahead of the unit so the
-                    # recalculation is visible on the map
-                    ahead = self._ahead_points(pts, d.traveled_m or 0.0)
-                    if len(ahead) < 2:
-                        continue
-                    cp = self._point_at_frac(ahead, 0.4)
-                    res = await self.close_road(cp[0], cp[1], msg, source="scenario")
-                    if res is None:
-                        mid = ahead[len(ahead) // 2]
-                        await self.close_road(mid[0], mid[1], msg, source="scenario")
+                    remaining = (d.distance_m or 0.0) - (d.traveled_m or 0.0)
+                    if remaining > best_remaining:
+                        best, best_remaining = d, remaining
+                if best is not None:
+                    pts = json.loads(best.route_points or "[]")
+                    ahead = self._ahead_points(pts, best.traveled_m or 0.0)
+                    if len(ahead) >= 2:
+                        # place the closure ~40% ahead of the unit so the
+                        # recalculation is visible on the map
+                        cp = self._point_at_frac(ahead, 0.4)
+                        res = await self.close_road(cp[0], cp[1], msg, source="scenario")
+                        if res is None:
+                            mid = ahead[len(ahead) // 2]
+                            await self.close_road(mid[0], mid[1], msg, source="scenario")
                 from .dispatch_engine import add_event
 
                 add_event(db, inc.id, "dynamic_event", msg)

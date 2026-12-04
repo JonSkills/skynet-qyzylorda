@@ -4,6 +4,7 @@ import { api } from "../services/api";
 import { pushToast, selectIncident, useApp } from "../store";
 import { CATEGORY_META, PRIORITY_META, SERVICE_META, STATUS_META } from "../types";
 import type { Recommendation, Service } from "../types";
+import RoutePanel from "./RoutePanel";
 
 export default function DispatchPanel() {
   const { incidents, units, selectedIncidentId, pickMode } = useApp();
@@ -165,6 +166,9 @@ export default function DispatchPanel() {
           </div>
         )}
 
+        {/* smart routing: Route A/B/C */}
+        {inc.status !== "resolved" && <RoutePanel />}
+
         {/* manual pick */}
         {inc.status !== "resolved" && (
           <div>
@@ -208,7 +212,7 @@ export default function DispatchPanel() {
                 <Navigation size={11} className={d.status === "on_scene" ? "text-red-400" : "text-amber-400 skn-blink"} />
                 <span className="text-[10px] text-slate-200 flex-1">{unitName(d.unit_id)}</span>
                 <span className="text-[9px]" style={{ color: STATUS_META[d.status]?.color }}>
-                  {d.status === "en_route" ? `в пути ~${Math.round((d.estimated_sec ?? 0) / 60 * 10) / 10} мин` : "на месте"}
+                  {d.status === "en_route" ? `в пути · ETA ${Math.round((d.estimated_sec ?? 0) / 60 * 10) / 10} мин (SIM)` : "на месте"}
                 </span>
                 {d.status === "en_route" && (
                   <button onClick={() => cancelDispatch(d.id)} className="text-[9px] text-red-400 hover:text-red-300 flex items-center gap-0.5">

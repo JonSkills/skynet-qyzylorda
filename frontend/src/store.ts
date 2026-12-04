@@ -1,12 +1,16 @@
 // SKYNET QYZYLORDA — global store (module-level, useSyncExternalStore)
 import { useSyncExternalStore } from "react";
 import { api } from "./services/api";
+import { emitWsEvent } from "./services/guidedEvents";
 import type {
   AnalyticsSummary,
   CallOut,
+  ClosureOut,
+  GuidedState,
   IncidentOut,
   MapObjects,
   MissionResult,
+  RouteOptionsResponse,
   ShiftReport,
   ShiftSummary,
   SimState,
@@ -40,6 +44,10 @@ export interface AppState {
   toasts: Toast[];
   lastMission: (MissionResult & { summary?: string }) | null;
   bootstrapped: boolean;
+  closures: ClosureOut[];
+  routeOptions: RouteOptionsResponse | null;
+  selectedRouteLabel: string | null;
+  guided: GuidedState;
   // UI state
   leftOpen: boolean;
   bottomOpen: boolean;
@@ -68,6 +76,10 @@ let state: AppState = {
   toasts: [],
   lastMission: null,
   bootstrapped: false,
+  closures: [],
+  routeOptions: null,
+  selectedRouteLabel: null,
+  guided: { active: false, status: "idle", step: 0, totalSteps: 10, caption: "", error: null },
   leftOpen: true,
   rightOpen: true,
   bottomOpen: true,
@@ -149,6 +161,18 @@ export function setTutorialOpen(v: boolean) {
   }
   setState({ tutorialOpen: v });
 }
+
+export function setRouteOptions(ro: RouteOptionsResponse | null, selectedLabel?: string | null) {
+  setState({ routeOptions: ro, selectedRouteLabel: selectedLabel ?? (ro?.options.find((o) => o.recommended)?.label ?? null) });
+}
+
+export function setSelectedRouteLabel(label: string | null) {
+  setState({ selectedRouteLabel: label });
+}
+
+export function setGuided(patch: Partial<GuidedState>) {
+  setState({ guided: { ...state.guided, ...patch } });
+}
 export function hasSeenTutorial(): boolean {
   try {
     return localStorage.getItem("skynet_tutorial_done") === "1";
@@ -175,6 +199,16 @@ function applySync(s: SyncPayload) {
     events: s.events,
   });
   void refreshAnalytics();
+  void refreshClosures();
+}
+
+export async function refreshClosures() {
+  try {
+    const c = await api.sim.closures();
+    setState({ closures: c.closures });
+  } catch {
+    /* ignore */
+  }
 }
 
 export async function refreshAnalytics() {
@@ -239,6 +273,7 @@ export async function bootstrap() {
 /** Handle a WebSocket event */
 export function handleWsEvent(ev: { type: string; data?: any }) {
   const d = ev.data || {};
+  emitWsEvent(ev.type, d);
   switch (ev.type) {
     case "hello":
       void bootstrap();
@@ -315,6 +350,22 @@ export function handleWsEvent(ev: { type: string; data?: any }) {
       break;
     case "dynamic_event":
       pushToast("warn", d.message || "Динамическое событие");
+      void refreshIncidents();
+      void refreshEvents();
+      break;
+    case "road_closure": {
+      const cl: ClosureOut = d.closure;
+      setState({ closures: [...state.closures.filter((c) => c.id !== cl.id), cl] });
+      pushToast("critical", `ПЕРЕКРЫТИЕ ДОРОГИ (${cl.id}, DEMO): ${cl.message}`);
+      break;
+    }
+    case "route_recalculated":
+      pushToast("warn", `🔄 ROUTE RECALCULATED — ${d.message}`);
+      void refreshIncidents();
+      void refreshEvents();
+      break;
+    case "route_updated":
+      pushToast("info", `Маршрут обновлён: ${d.unit_name} (${(d.mode || "").toUpperCase()})`);
       void refreshIncidents();
       void refreshEvents();
       break;
