@@ -69,19 +69,26 @@ def _seed_units(db: Session) -> None:
 
 
 def _seed_scenarios(db: Session) -> None:
-    existing = set(db.scalars(select(Scenario.id)).all())
-    added = 0
+    existing = {sc.id: sc for sc in db.scalars(select(Scenario)).all()}
+    added = updated = 0
     for s in _load_scenarios():
-        if s["id"] in existing:
-            continue
-        db.add(
-            Scenario(
-                id=s["id"],
-                name=s["name"],
-                description=s.get("description", ""),
-                configuration=json.dumps(s, ensure_ascii=False),
+        cfg_json = json.dumps(s, ensure_ascii=False)
+        sc = existing.get(s["id"])
+        if sc is None:
+            db.add(
+                Scenario(
+                    id=s["id"],
+                    name=s["name"],
+                    description=s.get("description", ""),
+                    configuration=cfg_json,
+                )
             )
-        )
-        added += 1
-    if added:
-        logger.info("Seeded %d demo scenarios", added)
+            added += 1
+        elif sc.configuration != cfg_json:
+            # scenario definitions are DEMO data — keep the DB in sync with the file
+            sc.name = s["name"]
+            sc.description = s.get("description", "")
+            sc.configuration = cfg_json
+            updated += 1
+    if added or updated:
+        logger.info("Scenarios: %d added, %d updated from demo_scenarios.json", added, updated)

@@ -33,6 +33,26 @@ ROAD_KINDS = ("street", "main_avenue")
 Q = 1e-5
 # turn below which a vertex is dropped during simplification (deg/deg)
 _MIN_TURN = 0.02
+# demo speed model (m/s) by road class: avenues are faster than side streets
+_EDGE_SPEEDS = {"main_avenue": 13.9, "street": 8.33, "bridge": 8.33}
+DEFAULT_SPEED = 8.33
+# OPTIMAL mode: cost = travel_time + OPTIMAL_KM_PENALTY_SEC * distance_km
+OPTIMAL_KM_PENALTY_SEC = 60.0
+ROUTE_MODES = ("fastest", "shortest", "optimal")
+
+
+def _edge_cost(w: float, speed: float, mode: str) -> float:
+    """Edge cost for a routing mode: time (s) or distance (m) based."""
+    t = w / speed if speed > 0 else w / DEFAULT_SPEED
+    if mode == "fastest":
+        return t
+    if mode == "shortest":
+        return w
+    return t + OPTIMAL_KM_PENALTY_SEC * (w / 1000.0)
+
+
+def _canon(a: tuple, b: tuple) -> tuple:
+    return (a, b) if a <= b else (b, a)
 
 
 def _hav(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -96,19 +116,25 @@ def _segseg(p1, p2, p3, p4):
 
 # ---------------------------------------------------------------- graph
 @lru_cache(maxsize=1)
-def _graph():
-    """Return (nodes, adjacency) where adjacency: key -> [(key, weight_m)]."""
+def _build_graph():
+    """Build the road graph. Returns (nodes, adjacency, edges).
+
+    adjacency: key -> [(key, weight_m, speed_mps)]
+    edges: canon(a,b) -> (weight_m, speed_mps)
+    """
     path = DATA_DIR / "city_objects.geojson"
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
 
     lines: list[list[tuple[float, float]]] = []
+    line_kind: list[str] = []
     for feat in data.get("features", []):
         if feat.get("properties", {}).get("kind") not in ROAD_KINDS:
             continue
         geom = feat.get("geometry", {})
         if geom.get("type") == "LineString" and len(geom.get("coordinates", [])) >= 2:
             lines.append([tuple(c) for c in geom["coordinates"]])
+            line_kind.append(feat["properties"]["kind"])
 
     n = len(lines)
     vert = [i for i in range(n) if _is_vert(lines[i])]
@@ -210,7 +236,7 @@ def _graph():
 
     # 4) build nodes/edges from the split lines
     nodes: set[tuple[float, float]] = set()
-    edges: dict[tuple[tuple, tuple], float] = {}
+    edges: dict[tuple[tuple, tuple], tuple[float, float]] = {}
     for i, L in enumerate(lines):
         pts = [(0.0, L[0])] + list(extras[i]) + [(float(len(L) - 1), L[-1])]
         pts.sort(key=lambda x: x[0])
@@ -218,6 +244,7 @@ def _graph():
         for _p, q in pts:
             if not dedup or abs(dedup[-1][0] - q[0]) > 5e-6 or abs(dedup[-1][1] - q[1]) > 5e-6:
                 dedup.append(q)
+        speed = _EDGE_SPEEDS.get(line_kind[i], DEFAULT_SPEED)
         for (x1, y1), (x2, y2) in zip(dedup, dedup[1:]):
             a, b = _key(x1, y1), _key(x2, y2)
             if a == b:
@@ -226,28 +253,34 @@ def _graph():
             nodes.add(b)
             w = _hav(y1, x1, y2, x2)
             ek = (a, b) if a <= b else (b, a)
-            if ek not in edges or w < edges[ek]:
-                edges[ek] = w
+            if ek not in edges or w < edges[ek][0]:
+                edges[ek] = (w, speed)
 
-    adjacency: dict[tuple, list[tuple[tuple, float]]] = {nn: [] for nn in nodes}
-    for (a, b), w in edges.items():
-        adjacency[a].append((b, w))
-        adjacency[b].append((a, w))
+    adjacency: dict[tuple, list[tuple[tuple, float, float]]] = {nn: [] for nn in nodes}
+    for (a, b), (w, s) in edges.items():
+        adjacency[a].append((b, w, s))
+        adjacency[b].append((a, w, s))
 
     logger.info("road graph: %d nodes, %d edges (lines=%d)", len(nodes), len(edges), n)
+    return nodes, adjacency, edges
+
+
+def _graph():
+    """Back-compat accessor: (nodes, adjacency)."""
+    nodes, adjacency, _edges = _build_graph()
     return nodes, adjacency
 
 
 def _edges():
-    nodes, adjacency = _graph()
+    _nodes, adjacency = _graph()
     out, seen = [], set()
     for a, lst in adjacency.items():
-        for b, w in lst:
-            ek = (a, b) if a <= b else (b, a)
+        for b, w, s in lst:
+            ek = _canon(a, b)
             if ek in seen:
                 continue
             seen.add(ek)
-            out.append((a, b, w))
+            out.append((a, b, w, s))
     return out
 
 
@@ -264,7 +297,7 @@ def _snap(lng: float, lat: float) -> dict:
         return {"kind": "node", "key": best_key}
 
     best = None  # (d, a, b, t)
-    for a, b, _w in _edges():
+    for a, b, _w, _s in _edges():
         ax, ay = a
         bx, by = b
         dx, dy = bx - ax, by - ay
@@ -290,19 +323,23 @@ def _snap(lng: float, lat: float) -> dict:
     }
 
 
-def _dijkstra_from(start: dict):
+def _dijkstra_from(start: dict, mode: str = "optimal", blocked: frozenset = frozenset()):
     _nodes, adjacency = _graph()
     dist: dict = {}
+    tdist: dict = {}
     prev: dict = {}
     pq: list = []
     if start["kind"] == "node":
         dist[start["key"]] = 0.0
+        tdist[start["key"]] = 0.0
         pq.append((0.0, start["key"]))
     else:
         for k, w in start["links"]:
-            dist[k] = w
+            c = _edge_cost(w, DEFAULT_SPEED, mode)
+            dist[k] = c
+            tdist[k] = w / DEFAULT_SPEED
             prev[k] = None
-            pq.append((w, k))
+            pq.append((c, k))
     heapq.heapify(pq)
     done: set = set()
     while pq:
@@ -310,33 +347,51 @@ def _dijkstra_from(start: dict):
         if u in done:
             continue
         done.add(u)
-        for v, w in adjacency.get(u, ()):
-            nd = d + w
+        for v, w, s in adjacency.get(u, ()):
+            if _canon(u, v) in blocked:
+                continue
+            c = _edge_cost(w, s, mode)
+            nd = d + c
             if nd + 1e-9 < dist.get(v, math.inf):
                 dist[v] = nd
+                tdist[v] = tdist[u] + (w / s if s > 0 else w / DEFAULT_SPEED)
                 prev[v] = u
                 heapq.heappush(pq, (nd, v))
-    return dist, prev
+    return dist, prev, tdist
 
 
-def _path_to(dist: dict, prev: dict, target: dict):
+def _path_to(dist: dict, prev: dict, target: dict, tdist: dict, mode: str = "optimal"):
     if target["kind"] == "node":
         if target["key"] not in dist:
             return None
         d, keys = dist[target["key"]], [target["key"]]
+        t = tdist.get(target["key"], 0.0)
     else:
         best = None
         for k, w in target["links"]:
-            if k in dist and (best is None or dist[k] + w < best[0]):
-                best = (dist[k] + w, k)
+            c = _edge_cost(w, DEFAULT_SPEED, mode)
+            if k in dist and (best is None or dist[k] + c < best[0]):
+                best = (dist[k] + c, k, w)
         if best is None:
             return None
-        d, cur = best
+        d, cur, w_link = best
         keys = [cur]
+        t = tdist.get(cur, 0.0) + w_link / DEFAULT_SPEED
     while keys[-1] in prev and prev[keys[-1]] is not None:
         keys.append(prev[keys[-1]])
     keys.reverse()
-    return d, keys
+    return d, keys, t
+
+
+def _pts_from(s: dict, e: dict, keys: list) -> list:
+    pts: list = []
+    if s["kind"] == "virtual":
+        pts.append(s["point"])
+    for k in keys:
+        pts.append((k[1], k[0]))
+    if e["kind"] == "virtual":
+        pts.append(e["point"])
+    return pts
 
 
 def _simplify(pts: list) -> list:
@@ -357,23 +412,113 @@ def _simplify(pts: list) -> list:
     return out
 
 
-def route_on_roads(start: tuple[float, float], end: tuple[float, float]) -> list[list[float]] | None:
-    """start/end: (lat, lng). Returns [[lat, lng], ...] along roads, or None."""
+def route_on_roads(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    mode: str = "optimal",
+    blocked: frozenset = frozenset(),
+) -> list[list[float]] | None:
+    """start/end: (lat, lng). Returns [[lat, lng], ...] along roads, or None.
+
+    mode: fastest (min time) | shortest (min distance) | optimal (balanced).
+    blocked: canonical edge keys (node, node) that must not be used (closures).
+    """
     s = _snap(start[1], start[0])
     e = _snap(end[1], end[0])
-    dist, prev = _dijkstra_from(s)
-    res = _path_to(dist, prev, e)
+    dist, prev, tdist = _dijkstra_from(s, mode=mode, blocked=blocked)
+    res = _path_to(dist, prev, e, tdist, mode=mode)
     if res is None:
         return None
-    _d, keys = res
-    pts: list = []
-    if s["kind"] == "virtual":
-        pts.append(s["point"])
-    for k in keys:
-        pts.append((k[1], k[0]))
-    if e["kind"] == "virtual":
-        pts.append(e["point"])
+    _d, keys, _t = res
+    pts = _pts_from(s, e, keys)
     pts = _simplify(pts)
     if len(pts) < 2:
         return None
     return [[round(lat, 6), round(lng, 6)] for lat, lng in pts]
+
+
+def _path_dist_m(keys: list) -> float:
+    return sum(_hav(k1[1], k1[0], k2[1], k2[0]) for k1, k2 in zip(keys, keys[1:]))
+
+
+def route_options(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    blocked: frozenset = frozenset(),
+    max_alt: int = 2,
+) -> list[dict]:
+    """Route options for the dispatcher: fastest / shortest / optimal plus
+    alternatives around the recommended one. Each option:
+    {label, mode, points, distance_m, time_sec, recommended}."""
+    s = _snap(start[1], start[0])
+    e = _snap(end[1], end[0])
+    chosen: list[tuple] = []  # (mode, keys, time_sec, dist_m)
+    seen: set = set()
+    for mode in ROUTE_MODES:
+        dist, prev, tdist = _dijkstra_from(s, mode=mode, blocked=blocked)
+        res = _path_to(dist, prev, e, tdist, mode=mode)
+        if res is None:
+            continue
+        _d, keys, t = res
+        sig = tuple(keys)
+        if not keys or sig in seen:
+            continue
+        seen.add(sig)
+        chosen.append((mode, keys, t, _path_dist_m(keys)))
+    if not chosen:
+        return []
+    rec_idx = next((i for i, (m, *_r) in enumerate(chosen) if m == "optimal"), 0)
+    _rec_mode, rec_keys, _rec_t, _rec_d = chosen[rec_idx]
+    # alternatives: re-route with the recommended path's edges removed
+    extra = set(blocked)
+    extra.update(_canon(a, b) for a, b in zip(rec_keys, rec_keys[1:]))
+    for alt in range(max_alt):
+        dist, prev, tdist = _dijkstra_from(s, mode="fastest", blocked=frozenset(extra))
+        res = _path_to(dist, prev, e, tdist, mode="fastest")
+        if res is None:
+            break
+        _d, keys, t = res
+        sig = tuple(keys)
+        if not keys or sig in seen:
+            break
+        seen.add(sig)
+        extra.update(_canon(a, b) for a, b in zip(keys, keys[1:]))
+        chosen.append((f"alternative_{alt + 1}", keys, t, _path_dist_m(keys)))
+    out: list[dict] = []
+    rec_label_mode = chosen[rec_idx][0]
+    for i, (mode, keys, t, dm) in enumerate(chosen):
+        pts = _simplify(_pts_from(s, e, keys))
+        if len(pts) < 2:
+            continue
+        out.append(
+            {
+                "label": chr(ord("A") + i),
+                "mode": mode,
+                "points": [[round(lat, 6), round(lng, 6)] for lat, lng in pts],
+                "distance_m": round(dm, 1),
+                "time_sec": round(t, 1),
+                "recommended": mode == rec_label_mode,
+            }
+        )
+    return out
+
+
+def point_to_segment_m(lng: float, lat: float, a: tuple, b: tuple) -> float:
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((lng - ax) * dx + (lat - ay) * dy) / L2))
+    vlng = ax + dx * t
+    vlat = ay + dy * t
+    return _hav(lat, lng, vlat, vlng)
+
+
+def edges_near(lng: float, lat: float, radius_m: float) -> list[tuple]:
+    """Road edges within radius_m of the point: [(a, b, weight_m, speed_mps)]."""
+    _nodes, _adj, edges = _build_graph()
+    out = []
+    for (a, b), (w, s) in edges.items():
+        if point_to_segment_m(lng, lat, a, b) <= radius_m:
+            out.append((a, b, w, s))
+    return out

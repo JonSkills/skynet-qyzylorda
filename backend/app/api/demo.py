@@ -42,6 +42,7 @@ async def reset_demo(db: Session = Depends(get_db)):
     sim.state = "stopped"
     sim.clock = 0.0
     sim.clear_schedule()
+    sim.clear_closures()
     logger.info("Demo reset: %d calls, %d incidents wiped", len(calls), len(incidents))
     await emit("demo_reset", {"wiped_calls": len(calls), "wiped_incidents": len(incidents)})
     await emit("simulation_reset", sim.state_out())

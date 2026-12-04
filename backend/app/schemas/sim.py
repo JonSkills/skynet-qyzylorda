@@ -19,11 +19,21 @@ class ScenarioStartOut(BaseModel):
     message: str
 
 
+class RoutingStatusOut(BaseModel):
+    engine: str
+    osrm_configured: bool = False
+    nodes: int | None = None
+    edges: int | None = None
+    demo: bool = True
+
+
 class SimulationStateOut(BaseModel):
     state: str  # stopped|running|paused
     speed: int
     sim_clock_sec: float
     running_units: int
+    closures: int = 0
+    routing: RoutingStatusOut | None = None
 
 
 class SpeedRequest(BaseModel):

@@ -29,6 +29,9 @@ class SimulationEngine:
         self.clock: float = 0.0  # simulated seconds
         self._task: asyncio.Task | None = None
         self._scheduled: list[dict] = []
+        self.closures: list[dict] = []  # demo road closures (in-memory, per run)
+        self._blocked: set = set()  # canonical edge keys blocked by closures
+        self._closure_seq: int = 0
 
     # ---------------- control ----------------
     async def start_loop(self) -> None:
@@ -58,6 +61,7 @@ class SimulationEngine:
 
     def stop(self) -> None:
         self.state = "stopped"
+        self.clear_closures()
 
     def set_speed(self, mult: int) -> None:
         self.speed = max(1, min(8, mult))
@@ -69,7 +73,147 @@ class SimulationEngine:
         self._scheduled = []
 
     def state_out(self) -> dict:
-        return {"state": self.state, "speed": self.speed, "sim_clock_sec": round(self.clock, 1), "running_units": 0}
+        return {"state": self.state, "speed": self.speed, "sim_clock_sec": round(self.clock, 1), "running_units": 0, "closures": len(self.closures)}
+
+    # ---------------- road closures (DEMO) ----------------
+    def blocked_edges(self) -> frozenset:
+        return frozenset(self._blocked)
+
+    def clear_closures(self) -> None:
+        self.closures = []
+        self._blocked = set()
+        self._closure_seq = 0
+
+    @staticmethod
+    def _ahead_points(pts: list, traveled_m: float) -> list:
+        """Route points that lie ahead of the traveled distance."""
+        if not pts or len(pts) < 2:
+            return []
+        acc = 0.0
+        for i in range(len(pts) - 1):
+            seg = gis_engine.haversine_m(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+            if acc + seg >= traveled_m:
+                return pts[i + 1:]
+            acc += seg
+        return []
+
+    @staticmethod
+    def _point_at_frac(pts: list, frac: float) -> tuple[float, float] | None:
+        if not pts or len(pts) < 2:
+            return None
+        total = sum(
+            gis_engine.haversine_m(p1[0], p1[1], p2[0], p2[1]) for p1, p2 in zip(pts, pts[1:])
+        )
+        target = total * max(0.0, min(1.0, frac))
+        acc = 0.0
+        for p1, p2 in zip(pts, pts[1:]):
+            seg = gis_engine.haversine_m(p1[0], p1[1], p2[0], p2[1])
+            if acc + seg >= target and seg > 0:
+                t = (target - acc) / seg
+                return (p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t)
+            acc += seg
+        return (pts[-1][0], pts[-1][1])
+
+    async def close_road(self, lat: float, lng: float, message: str,
+                         radius_m: float = 90.0, source: str = "manual") -> dict | None:
+        """Create a DEMO road closure around a point and recalculate the routes
+        of all en-route units whose remaining path crosses it.
+        Emits `road_closure` and (per unit) `route_recalculated` events."""
+        from .road_graph import _canon, edges_near
+
+        found = edges_near(lng, lat, radius_m)
+        if not found:
+            logger.warning("close_road: no road edges within %.0fm of (%.5f, %.5f)", radius_m, lat, lng)
+            return None
+        new_keys: set = set()
+        geo: list = []
+        for a, b, _w, _s in found:
+            new_keys.add(_canon(a, b))
+            geo.append([[a[1], a[0]], [b[1], b[0]]])  # [lat, lng]
+        if new_keys <= self._blocked:
+            return None  # segment already closed — no duplicate
+        self._blocked |= new_keys
+        self._closure_seq += 1
+        closure = {
+            "id": f"C-{self._closure_seq:02d}",
+            "point": [round(lat, 6), round(lng, 6)],
+            "geo": geo,
+            "message": message,
+            "source": source,
+            "demo": True,
+            "created_at_clock": round(self.clock, 1),
+        }
+        self.closures.append(closure)
+        logger.info("road closure %s: %d edges (%s)", closure["id"], len(new_keys), source)
+        await emit("road_closure", {"closure": closure})
+        recalc = await self._recalc_affected(closure)
+        return {"closure": closure, "recalculated": recalc}
+
+    async def _recalc_affected(self, closure: dict) -> list[dict]:
+        """Rebuild road routes for en-route units whose remaining path hits the
+        closure. Emits `route_recalculated` per affected unit."""
+        from .dispatch_engine import add_event
+        from .road_graph import point_to_segment_m
+
+        db: Session = SessionLocal()
+        out: list[dict] = []
+        try:
+            for d in db.scalars(select(Dispatch).where(Dispatch.status == "en_route")).all():
+                unit = db.get(Unit, d.unit_id)
+                inc = db.get(Incident, d.incident_id)
+                if not unit or not inc or not inc.latitude:
+                    continue
+                pts = json.loads(d.route_points or "[]")
+                if len(pts) < 2:
+                    continue
+                ahead = self._ahead_points(pts, d.traveled_m or 0.0)
+                if not ahead or len(ahead) < 2:
+                    continue
+                cl_lat, cl_lng = closure["point"]
+                hit = any(
+                    point_to_segment_m(cl_lng, cl_lat, (p1[1], p1[0]), (p2[1], p2[0])) <= 120.0
+                    for p1, p2 in zip(ahead, ahead[1:])
+                )
+                if not hit:
+                    continue
+                old_remaining = max(0.0, (d.distance_m or 0.0) - (d.traveled_m or 0.0))
+                old_eta = old_remaining / (unit.speed_kmh / 3.6) if unit.speed_kmh else None
+                route = await gis_engine.build_route(
+                    (unit.latitude, unit.longitude),
+                    (inc.latitude, inc.longitude or 0.0),
+                    mode="fastest",
+                    blocked_edges=self.blocked_edges(),
+                )
+                if not route["method"].startswith("road_network"):
+                    continue  # no road alternative available — keep old route
+                d.route_points = json.dumps(route["points"])
+                d.distance_m = round(route["distance_m"], 1)
+                d.traveled_m = 0.0
+                d.route_method = "road_network_blocked"
+                d.estimated_sec = round(route["distance_m"] / (unit.speed_kmh / 3.6), 0) if unit.speed_kmh else None
+                rec = {
+                    "dispatch_id": d.id,
+                    "unit_id": unit.id,
+                    "unit_name": unit.name,
+                    "unit_type": unit.type,
+                    "incident_id": inc.id,
+                    "closure_id": closure["id"],
+                    "old_route": ahead,
+                    "new_route": route["points"],
+                    "old_remaining_m": round(old_remaining, 1),
+                    "new_distance_m": round(route["distance_m"], 1),
+                    "old_eta_sec": round(old_eta, 1) if old_eta is not None else None,
+                    "new_eta_sec": d.estimated_sec,
+                    "message": f"{unit.name}: маршрут пересчитан — перекрытие {closure['id']} (DEMO)",
+                }
+                out.append(rec)
+                add_event(db, inc.id, "route_recalculated", rec["message"])
+            db.commit()
+        finally:
+            db.close()
+        for rec in out:
+            await emit("route_recalculated", rec)
+        return out
 
     # ---------------- main loop ----------------
     async def _run(self) -> None:
@@ -227,23 +371,29 @@ class SimulationEngine:
                 en_route = db.scalars(
                     select(Dispatch).where(Dispatch.incident_id == inc.id, Dispatch.status == "en_route")
                 ).all()
+                msg = p.get("message", "Дорога перекрыта — маршрут пересчитан")
                 for d in en_route:
                     unit = db.get(Unit, d.unit_id)
                     if not unit:
                         continue
-                    route = await gis_engine.build_route(
-                        (unit.latitude, unit.longitude), (inc.latitude or 0, inc.longitude or 0), blocked=True
-                    )
-                    d.route_points = json.dumps(route["points"])
-                    d.distance_m = round(route["distance_m"], 1)
-                    d.traveled_m = 0.0
-                    d.route_method = "straight_demo_detour"
-                    d.estimated_sec = round(route["distance_m"] / (unit.speed_kmh / 3.6), 0)
+                    pts = json.loads(d.route_points or "[]")
+                    if len(pts) < 2 or not (d.distance_m or 0.0):
+                        continue
+                    # place the closure ~40% ahead of the unit so the
+                    # recalculation is visible on the map
+                    ahead = self._ahead_points(pts, d.traveled_m or 0.0)
+                    if len(ahead) < 2:
+                        continue
+                    cp = self._point_at_frac(ahead, 0.4)
+                    res = await self.close_road(cp[0], cp[1], msg, source="scenario")
+                    if res is None:
+                        mid = ahead[len(ahead) // 2]
+                        await self.close_road(mid[0], mid[1], msg, source="scenario")
                 from .dispatch_engine import add_event
 
-                add_event(db, inc.id, "dynamic_event", p.get("message", "Дорога перекрыта — маршрут пересчитан"))
+                add_event(db, inc.id, "dynamic_event", msg)
                 db.commit()
-                await emit("dynamic_event", {"incident_id": inc.id, "message": p.get("message"), "type": "road_block"})
+                await emit("dynamic_event", {"incident_id": inc.id, "message": msg, "type": "road_block"})
         elif t == "incident_note":
             inc = db.scalars(
                 select(Incident).where(

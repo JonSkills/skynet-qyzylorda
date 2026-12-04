@@ -1,6 +1,7 @@
 """Incidents API — create from call, dispatch, resolve, details."""
 import json
 import logging
+from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -9,9 +10,11 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Call, Dispatch, Incident, IncidentEvent, Unit
 from ..schemas.incident import DispatchRequest, IncidentCreate, IncidentOut
-from ..services import ai_engine, dispatch_engine
+from ..services import ai_engine, dispatch_engine, road_graph
 from ..services.api_helpers import incident_to_out
+from ..services.gis_engine import routing_status
 from ..services.scenario_engine import scenario_point_for
+from ..services.simulation_engine import sim
 from ..ws import emit
 
 logger = logging.getLogger("skynet.api.incidents")
@@ -222,3 +225,83 @@ async def resolve(incident_id: int, db: Session = Depends(get_db)):
     await emit("incident_resolved", out)
     await emit("mission_completed", out.get("mission_result") or {"incident_id": inc.id})
     return out
+
+
+# ---------------------------------------------------------------------------
+# Smart routing: route options (Route A/B/C) + manual route selection
+# ---------------------------------------------------------------------------
+@router.get("/{incident_id}/route-options")
+async def route_options(incident_id: int, unit_id: int | None = None, db: Session = Depends(get_db)):
+    """Compare road routes for a unit (given or the top recommended one):
+    FASTEST / SHORTEST / OPTIMAL + alternatives, with distances and ETA.
+    ETAs are SIMULATION estimates from the demo road network."""
+    inc = db.get(Incident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    if inc.latitude is None or inc.longitude is None:
+        raise HTTPException(status_code=422, detail="Incident has no coordinates")
+    unit: Unit | None = db.get(Unit, unit_id) if unit_id else None
+    if unit_id and unit is None:
+        raise HTTPException(status_code=404, detail="Unit not found")
+    if unit is None:
+        rec = await dispatch_engine.recommend(db, inc)
+        if not rec["recommendations"]:
+            raise HTTPException(status_code=409, detail="Нет доступных подразделений для расчёта маршрута")
+        unit = db.get(Unit, rec["recommendations"][0]["unit_id"])
+    opts = road_graph.route_options(
+        (unit.latitude, unit.longitude), (inc.latitude, inc.longitude), blocked=sim.blocked_edges()
+    )
+    if not opts:
+        raise HTTPException(status_code=422, detail="Дорожный маршрут недоступен — используйте резервный режим")
+    return {
+        "incident_id": inc.id,
+        "unit_id": unit.id,
+        "unit_name": unit.name,
+        "unit_type": unit.type,
+        "from": [round(unit.latitude, 6), round(unit.longitude, 6)],
+        "to": [inc.latitude, inc.longitude],
+        "options": opts,
+        "routing": routing_status(),
+    }
+
+
+class SelectRouteRequest(BaseModel):
+    points: list[list[float]]  # [[lat, lng], ...] from route-options
+    mode: str = "optimal"      # fastest|shortest|optimal|alternative_N
+
+
+@router.post("/dispatches/{dispatch_id}/select-route")
+async def select_route(dispatch_id: int, body: SelectRouteRequest, db: Session = Depends(get_db)):
+    """Dispatcher picks one of the offered routes; the unit follows it."""
+    d = db.get(Dispatch, dispatch_id)
+    if d is None:
+        raise HTTPException(status_code=404, detail="Dispatch not found")
+    if d.status != "en_route":
+        raise HTTPException(status_code=409, detail=f"Dispatch is {d.status}")
+    if len(body.points) < 2:
+        raise HTTPException(status_code=422, detail="Route must have at least 2 points")
+    unit = db.get(Unit, d.unit_id)
+    if unit is None:
+        raise HTTPException(status_code=404, detail="Unit not found")
+    dist = sum(road_graph._hav(p1[0], p1[1], p2[0], p2[1]) for p1, p2 in zip(body.points, body.points[1:]))
+    d.route_points = json.dumps(body.points)
+    d.distance_m = round(dist, 1)
+    d.traveled_m = 0.0
+    d.route_method = "road_network_demo"
+    d.estimated_sec = round(dist / (unit.speed_kmh / 3.6), 0) if unit.speed_kmh else None
+    dispatch_engine.add_event(db, d.incident_id, "route_selected", f"Маршрут {body.mode.upper()} выбран диспетчером для {unit.name}")
+    db.commit()
+    await emit(
+        "route_updated",
+        {
+            "dispatch_id": d.id,
+            "unit_id": unit.id,
+            "unit_name": unit.name,
+            "incident_id": d.incident_id,
+            "points": body.points,
+            "distance_m": d.distance_m,
+            "eta_sec": d.estimated_sec,
+            "mode": body.mode,
+        },
+    )
+    return {"ok": True, "dispatch_id": d.id, "distance_m": d.distance_m, "eta_sec": d.estimated_sec, "mode": body.mode}

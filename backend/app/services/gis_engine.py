@@ -111,31 +111,36 @@ async def build_route(
     a: tuple[float, float],
     b: tuple[float, float],
     blocked: bool = False,
+    mode: str = "optimal",
+    blocked_edges: frozenset = frozenset(),
 ) -> dict:
-    """Build a route. Returns {points, distance_m, method}.
+    """Build a route. Returns {points, distance_m, method, mode}.
 
     Priority: OSRM (if configured) -> demo road network (Dijkstra over the
     synthetic street grid, taxi-style) -> straight line (last resort).
+    mode: fastest | shortest | optimal. blocked_edges: closure edge keys
+    (road_graph._canon(a,b)) that the road network must avoid.
     """
     osrm = await fetch_osrm_route(a, b)
     if osrm is not None and len(osrm) >= 2:
-        return {"points": osrm, "distance_m": _route_distance(osrm), "method": "osrm"}
+        return {"points": osrm, "distance_m": _route_distance(osrm), "method": "osrm", "mode": mode}
     try:
         from .road_graph import route_on_roads
-        road_pts = route_on_roads(a, b)
+
+        road_pts = route_on_roads(a, b, mode=mode, blocked=blocked_edges)
     except Exception as exc:  # noqa: BLE001
         logger.warning("road graph routing failed: %s", exc)
         road_pts = None
     if road_pts is not None and len(road_pts) >= 2:
-        method = "road_network_blocked" if blocked else "road_network_demo"
-        return {"points": road_pts, "distance_m": _route_distance(road_pts), "method": method}
+        method = "road_network_blocked" if (blocked_edges or blocked) else "road_network_demo"
+        return {"points": road_pts, "distance_m": _route_distance(road_pts), "method": method, "mode": mode}
     if blocked:
         points = _detour_route(a, b)
         method = "straight_demo_detour"
     else:
         points = _lerp_route(a, b)
         method = "straight_demo"
-    return {"points": points, "distance_m": _route_distance(points), "method": method}
+    return {"points": points, "distance_m": _route_distance(points), "method": method, "mode": mode}
 
 
 def _route_distance(points: list[list[float]]) -> float:
@@ -163,3 +168,20 @@ def position_along(points: list[list[float]], target_m: float) -> tuple[float, f
 def in_bounds(lat: float, lng: float) -> bool:
     """Rough sanity check: inside Qyzylorda metro bbox."""
     return 44.62 <= lat <= 45.05 and 65.55 <= lng <= 66.05
+
+
+def routing_status() -> dict:
+    """Routing engine status for the UI (top bar / landing)."""
+    try:
+        from . import road_graph
+
+        nodes, _adj, edges = road_graph._build_graph()
+        return {
+            "engine": "OSRM" if settings.osrm_url else "ROAD GRAPH",
+            "osrm_configured": bool(settings.osrm_url),
+            "nodes": len(nodes),
+            "edges": len(edges),
+            "demo": True,
+        }
+    except Exception:  # noqa: BLE001
+        return {"engine": "UNAVAILABLE", "osrm_configured": bool(settings.osrm_url), "demo": True}
