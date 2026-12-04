@@ -1,0 +1,343 @@
+// SKYNET QYZYLORDA — global store (module-level, useSyncExternalStore)
+import { useSyncExternalStore } from "react";
+import { api } from "./services/api";
+import type {
+  AnalyticsSummary,
+  CallOut,
+  IncidentOut,
+  MapObjects,
+  MissionResult,
+  ShiftReport,
+  ShiftSummary,
+  SimState,
+  SyncPayload,
+  UnitOut,
+} from "./types";
+
+export interface Toast {
+  id: number;
+  kind: "info" | "warn" | "critical" | "ok";
+  text: string;
+}
+
+export interface AppState {
+  connected: boolean;
+  aiEngine: "groq" | "fallback";
+  demoMode: boolean;
+  sim: SimState;
+  calls: CallOut[];
+  incidents: IncidentOut[];
+  units: UnitOut[];
+  events: { id: number; incident_id: number | null; type: string; message: string; created_at: string }[];
+  analytics: AnalyticsSummary | null;
+  shift: ShiftSummary | null;
+  reports: ShiftReport[];
+  map: MapObjects | null;
+  selectedCallId: number | null;
+  selectedIncidentId: number | null;
+  pickMode: boolean;
+  pickedPoint: [number, number] | null;
+  toasts: Toast[];
+  lastMission: (MissionResult & { summary?: string }) | null;
+  bootstrapped: boolean;
+  // UI state
+  leftOpen: boolean;
+  bottomOpen: boolean;
+  rightOpen: boolean;
+  helpOpen: boolean;
+  tutorialOpen: boolean;
+}
+
+let state: AppState = {
+  connected: false,
+  aiEngine: "fallback",
+  demoMode: true,
+  sim: { state: "stopped", speed: 2, sim_clock_sec: 0, running_units: 0 },
+  calls: [],
+  incidents: [],
+  units: [],
+  events: [],
+  analytics: null,
+  shift: null,
+  reports: [],
+  map: null,
+  selectedCallId: null,
+  selectedIncidentId: null,
+  pickMode: false,
+  pickedPoint: null,
+  toasts: [],
+  lastMission: null,
+  bootstrapped: false,
+  leftOpen: true,
+  rightOpen: true,
+  bottomOpen: true,
+  helpOpen: false,
+  tutorialOpen: false,
+};
+
+const listeners = new Set<() => void>();
+
+function setState(patch: Partial<AppState>) {
+  state = { ...state, ...patch };
+  listeners.forEach((l) => l());
+}
+
+export function getState(): AppState {
+  return state;
+}
+
+export function useApp(): AppState {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => state
+  );
+}
+
+let toastSeq = 1;
+export function pushToast(kind: Toast["kind"], text: string) {
+  const t: Toast = { id: toastSeq++, kind, text };
+  setState({ toasts: [...state.toasts, t].slice(-5) });
+  setTimeout(() => {
+    setState({ toasts: state.toasts.filter((x) => x.id !== t.id) });
+  }, 6000);
+}
+
+export function selectCall(id: number | null) {
+  setState({ selectedCallId: id });
+}
+export function selectIncident(id: number | null) {
+  setState({ selectedIncidentId: id });
+}
+
+export function setPickMode(v: boolean) {
+  setState({ pickMode: v, pickedPoint: v ? state.pickedPoint : null });
+}
+export function setPickedPoint(pt: [number, number] | null) {
+  setState({ pickedPoint: pt, pickMode: pt ? false : state.pickMode });
+}
+
+export function setConnected(v: boolean) {
+  setState({ connected: v });
+}
+
+export function clearMission() {
+  setState({ lastMission: null });
+}
+
+export function setLeftOpen(v: boolean) {
+  setState({ leftOpen: v });
+}
+export function setRightOpen(v: boolean) {
+  setState({ rightOpen: v });
+}
+export function setBottomOpen(v: boolean) {
+  setState({ bottomOpen: v });
+}
+export function setHelpOpen(v: boolean) {
+  setState({ helpOpen: v });
+}
+export function setTutorialOpen(v: boolean) {
+  if (v && window) {
+    try {
+      localStorage.setItem("skynet_tutorial_done", "1");
+    } catch {
+      /* ignore */
+    }
+  }
+  setState({ tutorialOpen: v });
+}
+export function hasSeenTutorial(): boolean {
+  try {
+    return localStorage.getItem("skynet_tutorial_done") === "1";
+  } catch {
+    return true;
+  }
+}
+
+function upsertCall(c: CallOut) {
+  const rest = state.calls.filter((x) => x.id !== c.id);
+  setState({ calls: [c, ...rest] });
+}
+function upsertIncident(i: IncidentOut) {
+  const rest = state.incidents.filter((x) => x.id !== i.id);
+  setState({ incidents: [i, ...rest] });
+}
+
+function applySync(s: SyncPayload) {
+  setState({
+    sim: s.sim,
+    incidents: s.incidents,
+    calls: s.calls,
+    units: s.units,
+    events: s.events,
+  });
+  void refreshAnalytics();
+}
+
+export async function refreshAnalytics() {
+  try {
+    const a = await api.analytics.summary();
+    setState({ analytics: a });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function refreshIncidents() {
+  try {
+    const list = await api.incidents.list();
+    setState({ incidents: list });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function refreshUnits() {
+  try {
+    const list = await api.units.list();
+    setState({ units: list });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function refreshEvents() {
+  try {
+    const evs = await api.incidents.events();
+    setState({ events: evs });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function refreshShift() {
+  try {
+    const [shift, reports] = await Promise.all([api.shift.summary(), api.incidents.reports()]);
+    setState({ shift, reports });
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Full bootstrap: map objects + sync + analytics + sim state */
+export async function bootstrap() {
+  try {
+    const [map, sync, health] = await Promise.all([api.map.objects(), api.sim.sync(), api.health()]);
+    setState({ map, aiEngine: health.ai_engine as "groq" | "fallback", demoMode: health.demo_mode });
+    applySync(sync);
+    setState({ bootstrapped: true });
+    void refreshShift();
+  } catch (e) {
+    pushToast("critical", `Backend недоступен: ${e instanceof Error ? e.message : String(e)}`);
+    setState({ bootstrapped: true });
+  }
+}
+
+/** Handle a WebSocket event */
+export function handleWsEvent(ev: { type: string; data?: any }) {
+  const d = ev.data || {};
+  switch (ev.type) {
+    case "hello":
+      void bootstrap();
+      break;
+    case "sync":
+      applySync(d);
+      break;
+    case "new_call":
+      upsertCall(d);
+      pushToast("info", `Новое обращение: ${d.caller_name || "заявитель"}`);
+      void refreshAnalytics();
+      break;
+    case "call_reply":
+      break;
+    case "call_ignored": {
+      const c = state.calls.find((x) => x.id === d.call_id);
+      if (c) upsertCall({ ...c, status: "ignored" });
+      pushToast("warn", `Обращение #${d.call_id} проигнорировано (−$штраф)`);
+      void refreshShift();
+      void refreshEvents();
+      break;
+    }
+    case "ai_analysis_completed":
+      upsertCall({ ...(state.calls.find((c) => c.id === d.call_id) as CallOut), analysis: d.analysis });
+      break;
+    case "incident_created":
+      upsertIncident(d);
+      selectIncident(d.id);
+      pushToast("warn", `Происшествие #${d.id} создано (${d.category}/${d.priority})`);
+      void refreshAnalytics();
+      void refreshEvents();
+      break;
+    case "incident_updated":
+      upsertIncident(d);
+      break;
+    case "incident_resolved":
+      upsertIncident(d);
+      if (d.mission_result) {
+        setState({ lastMission: { ...d.mission_result, summary: d.summary || d.description } });
+      }
+      void refreshUnits();
+      void refreshAnalytics();
+      void refreshEvents();
+      void refreshShift();
+      break;
+    case "unit_dispatched":
+      void refreshIncidents();
+      void refreshUnits();
+      void refreshEvents();
+      break;
+    case "unit_moving": {
+      const units = [...state.units];
+      for (const m of d.moves || []) {
+        const i = units.findIndex((u) => u.id === m.unit_id);
+        if (i >= 0) units[i] = { ...units[i], latitude: m.lat, longitude: m.lng };
+      }
+      setState({ units, sim: { ...state.sim, sim_clock_sec: d.clock ?? state.sim.sim_clock_sec } });
+      break;
+    }
+    case "unit_arrived":
+      pushToast("ok", `${d.unit_name} на месте (инцидент #${d.incident_id})`);
+      void refreshIncidents();
+      void refreshUnits();
+      void refreshEvents();
+      break;
+    case "dispatch_cancelled":
+      void refreshIncidents();
+      void refreshUnits();
+      void refreshEvents();
+      break;
+    case "unit_recalled":
+      void refreshUnits();
+      void refreshEvents();
+      break;
+    case "dynamic_event":
+      pushToast("warn", d.message || "Динамическое событие");
+      void refreshIncidents();
+      void refreshEvents();
+      break;
+    case "simulation_paused":
+    case "simulation_stopped":
+    case "simulation_resumed":
+    case "simulation_speed":
+    case "simulation_reset":
+      setState({ sim: d });
+      if (ev.type === "simulation_reset") void bootstrap();
+      break;
+    case "scenario_started":
+      pushToast("info", d.message || "Сценарий запущен");
+      void bootstrap();
+      break;
+    case "demo_reset":
+      pushToast("ok", `DEMO сброшено (вызв.: ${d.wiped_calls}, инцид.: ${d.wiped_incidents})`);
+      void bootstrap();
+      break;
+    case "mission_completed":
+      if (d && d.score != null) setState({ lastMission: { ...d, summary: state.incidents.find((i) => i.id === d.incident_id)?.summary } });
+      break;
+    default:
+      break;
+  }
+}

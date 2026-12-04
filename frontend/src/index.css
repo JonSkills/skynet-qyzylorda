@@ -1,0 +1,163 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@theme {
+  --color-cc-bg: #05080f;
+  --color-cc-panel: #0a111f;
+  --color-cc-panel2: #0d1526;
+  --color-cc-border: #1c2a44;
+  --color-cc-accent: #3b82f6;
+  --color-cc-cyan: #22d3ee;
+  --color-cc-critical: #ef4444;
+  --color-cc-warn: #f59e0b;
+  --color-cc-ok: #22c55e;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #05080f;
+  color: #dbe4f5;
+  font-family:
+    "Segoe UI",
+    system-ui,
+    -apple-system,
+    Roboto,
+    "Helvetica Neue",
+    Arial,
+    sans-serif;
+  font-size: 14px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #24365c #0a111f;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: #0a111f;
+}
+*::-webkit-scrollbar-thumb {
+  background: #24365c;
+  border-radius: 4px;
+}
+
+/* --- leaflet dark theme tweaks --- */
+/* ОSM-тайлы светлые — инвертируем в тёмную «командную» карту (без API-ключа). */
+.skynet-dark-tiles {
+  filter: brightness(0.6) invert(1) contrast(1.12) hue-rotate(185deg) saturate(0.45) brightness(0.85);
+}
+.leaflet-container {
+  background: #05080f;
+  font: inherit;
+}
+.leaflet-control-zoom a {
+  background: #0d1526 !important;
+  color: #dbe4f5 !important;
+  border-color: #1c2a44 !important;
+}
+.leaflet-control-attribution {
+  background: rgba(5, 8, 15, 0.7) !important;
+  color: #5c7099 !important;
+  font-size: 9px !important;
+}
+.leaflet-control-attribution a {
+  color: #5c7099 !important;
+}
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: #0d1526 !important;
+  color: #dbe4f5 !important;
+  border: 1px solid #1c2a44;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+}
+.leaflet-popup-content {
+  margin: 10px 12px;
+  font-size: 12px;
+}
+.leaflet-popup-close-button {
+  color: #8aa0c8 !important;
+}
+
+/* pulsing incident marker */
+@keyframes skn-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  70% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+.skn-incident-marker {
+  position: relative;
+  width: 18px;
+  height: 18px;
+}
+.skn-incident-marker .core {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.6);
+}
+.skn-incident-marker .ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid;
+  animation: skn-pulse 1.6s ease-out infinite;
+}
+
+.skn-unit-marker {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  color: #fff;
+  border: 2px solid #22c55e;
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.7);
+  letter-spacing: 0.5px;
+}
+
+@keyframes skn-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.skn-blink {
+  animation: skn-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes skn-slidein {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+.skn-toast {
+  animation: skn-slidein 0.25s ease-out;
+}

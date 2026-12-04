@@ -1,0 +1,224 @@
+"""Incidents API — create from call, dispatch, resolve, details."""
+import json
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..database import get_db
+from ..models import Call, Dispatch, Incident, IncidentEvent, Unit
+from ..schemas.incident import DispatchRequest, IncidentCreate, IncidentOut
+from ..services import ai_engine, dispatch_engine
+from ..services.api_helpers import incident_to_out
+from ..services.scenario_engine import scenario_point_for
+from ..ws import emit
+
+logger = logging.getLogger("skynet.api.incidents")
+router = APIRouter(prefix="/api/incidents", tags=["incidents"])
+
+
+@router.get("/events")
+def list_events(limit: int = 200, db: Session = Depends(get_db)):
+    """Journal of system events (latest first)."""
+    evs = (
+        db.scalars(select(IncidentEvent).order_by(IncidentEvent.id.desc()).limit(min(limit, 500))).all()
+    )
+    return [
+        {
+            "id": e.id,
+            "incident_id": e.incident_id,
+            "type": e.event_type,
+            "message": e.message,
+            "created_at": e.created_at.isoformat() if e.created_at else None,
+        }
+        for e in reversed(evs)
+    ]
+
+
+@router.get("/reports")
+def list_reports(db: Session = Depends(get_db)):
+    """Resolved incidents with their reward (ОТЧЁТЫ)."""
+    from ..api.shift import PAYOUT_BY_PRIORITY
+
+    units = {u.id: u for u in db.scalars(select(Unit)).all()}
+    dispatches = db.scalars(select(Dispatch)).all()
+    resolved = [
+        i
+        for i in db.scalars(select(Incident).order_by(Incident.resolved_at.desc())).all()
+        if i.status == "resolved"
+    ]
+    out = []
+    for i in resolved:
+        inc_dispatches = [d for d in dispatches if d.incident_id == i.id]
+        needed = [s for s in dispatch_engine.required_services(i) if s in dispatch_engine.SERVICE_TYPES]
+        done = {units[d.unit_id].type for d in inc_dispatches if d.status in ("on_scene", "returned") and d.unit_id in units}
+        missing = [s for s in needed if s not in done]
+        payment = PAYOUT_BY_PRIORITY.get(i.priority, 300)
+        rep = 1 if missing else 3
+        out.append(
+            {
+                "id": i.id,
+                "category": i.category,
+                "priority": i.priority,
+                "location_text": i.location_text,
+                "resolved_at": i.resolved_at.isoformat() if i.resolved_at else None,
+                "payment": payment,
+                "rep_reward": rep,
+                "services_missing": missing,
+                "units": [units[d.unit_id].name for d in inc_dispatches if d.unit_id in units],
+            }
+        )
+    return out
+
+# Server-side allowed transitions (single source of truth)
+ALLOWED_TRANSITIONS = {
+    "new": {"analyzing", "awaiting_dispatch", "dispatched", "resolved"},
+    "analyzing": {"awaiting_dispatch", "dispatched", "resolved"},
+    "awaiting_dispatch": {"dispatched", "resolved"},
+    "dispatched": {"responding", "awaiting_dispatch", "resolved"},
+    "responding": {"resolved"},
+    "resolved": set(),
+}
+
+
+def _set_status(db: Session, inc: Incident, new_status: str, reason: str) -> None:
+    if new_status not in ALLOWED_TRANSITIONS.get(inc.status, set()):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Запрещённый переход статуса: {inc.status} → {new_status} ({reason})",
+        )
+    inc.status = new_status
+
+
+@router.post("", response_model=IncidentOut, status_code=201)
+async def create_incident(body: IncidentCreate, db: Session = Depends(get_db)):
+    """Create an incident from a call (uses latest AI analysis)."""
+    call = db.get(Call, body.call_id)
+    if call is None:
+        raise HTTPException(status_code=404, detail="Call not found")
+    if call.incident_id is not None:
+        raise HTTPException(status_code=409, detail="Для этого обращения происшествие уже создано")
+
+    analysis = json.loads(call.analysis) if call.analysis else None
+    if analysis is None:
+        # Run analysis on the fly if it was never done
+        analysis = (await ai_engine.analyze(call.text, [], call.language)).model_dump()
+
+    lat, lng, loc_text = body.latitude, body.longitude, body.location_text
+    pt = scenario_point_for(db, call)
+    if lat is None and pt:
+        lat, lng, loc_text = pt[0], pt[1], pt[2] or loc_text
+    if lat is None or lng is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Не указана координата: выберите точку на карте или ответьте на уточняющие вопросы",
+        )
+
+    inc = Incident(
+        description=call.text[:2000],
+        category=analysis.get("category", "other"),
+        priority=analysis.get("priority", "medium"),
+        language=analysis.get("language", call.language),
+        summary=body.summary or analysis.get("summary"),
+        location_text=loc_text or analysis.get("location_text"),
+        latitude=lat,
+        longitude=lng,
+        status="awaiting_dispatch",
+        services_required=json.dumps(analysis.get("required_services", []), ensure_ascii=False),
+        ai_engine=analysis.get("engine", "fallback"),
+        is_demo=True,
+    )
+    db.add(inc)
+    db.flush()
+    call.incident_id = inc.id
+    call.status = "linked"
+    dispatch_engine.add_event(db, inc.id, "incident_created", f"Происшествие создано: {inc.summary or inc.description[:80]}")
+    dispatch_engine.add_event(db, inc.id, "ai_analysis", f"AI-анализ ({inc.ai_engine}): {inc.category}/{inc.priority}, службы: {', '.join(json.loads(inc.services_required or '[]'))}")
+    db.commit()
+    db.refresh(inc)
+    logger.info("Incident #%d created (%s/%s)", inc.id, inc.category, inc.priority)
+    await emit("incident_created", incident_to_out(db, inc))
+    return incident_to_out(db, inc)
+
+
+@router.get("", response_model=list[IncidentOut])
+def list_incidents(db: Session = Depends(get_db)):
+    incidents = db.scalars(select(Incident).order_by(Incident.created_at.desc())).all()
+    return [incident_to_out(db, i) for i in incidents]
+
+
+@router.get("/{incident_id}", response_model=IncidentOut)
+def get_incident(incident_id: int, db: Session = Depends(get_db)):
+    inc = db.get(Incident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    return incident_to_out(db, inc)
+
+
+@router.get("/{incident_id}/recommend")
+async def recommend_units(incident_id: int, db: Session = Depends(get_db)):
+    inc = db.get(Incident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    return await dispatch_engine.recommend(db, inc)
+
+
+@router.post("/{incident_id}/dispatch")
+async def dispatch(incident_id: int, body: DispatchRequest, db: Session = Depends(get_db)):
+    inc = db.get(Incident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    new_dispatches = await dispatch_engine.dispatch_units(db, inc, body.unit_ids)
+    units_out = []
+    for d in new_dispatches:
+        units_out.append({"dispatch_id": d.id, "unit_id": d.unit_id, "eta_sec": d.estimated_sec, "distance_m": d.distance_m, "route_method": d.route_method})
+        await emit("unit_dispatched", {"dispatch": {k: getattr(d, k) for k in ("id", "incident_id", "unit_id", "status", "estimated_sec", "distance_m", "route_method")}, "incident_id": inc.id})
+    await emit("incident_updated", incident_to_out(db, inc))
+    return {"dispatched": units_out, "incident": incident_to_out(db, inc)}
+
+
+@router.post("/{incident_id}/dispatch-all")
+async def dispatch_all(incident_id: int, db: Session = Depends(get_db)):
+    """ОТПРАВИТЬ ВСЕХ: dispatch every recommended unit in one click."""
+    inc = db.get(Incident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    rec = await dispatch_engine.recommend(db, inc)
+    unit_ids = [r["unit_id"] for r in rec["recommendations"]]
+    if not unit_ids:
+        raise HTTPException(status_code=409, detail="Нет доступных подразделений для назначения")
+    new_dispatches = await dispatch_engine.dispatch_units(db, inc, unit_ids)
+    for d in new_dispatches:
+        await emit("unit_dispatched", {"dispatch": {k: getattr(d, k) for k in ("id", "incident_id", "unit_id", "status", "estimated_sec", "distance_m", "route_method")}, "incident_id": inc.id})
+    await emit("incident_updated", incident_to_out(db, inc))
+    return {"dispatched": [d.unit_id for d in new_dispatches], "warnings": rec["warnings"]}
+
+
+@router.post("/{incident_id}/dispatch/{dispatch_id}/cancel")
+async def cancel_dispatch(incident_id: int, dispatch_id: int, db: Session = Depends(get_db)):
+    inc = db.get(Incident, incident_id)
+    d = db.get(Dispatch, dispatch_id)
+    if inc is None or d is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    unit = db.get(Unit, d.unit_id)
+    dispatch_engine.cancel_dispatch(db, inc, d)
+    await emit("dispatch_cancelled", {"incident_id": inc.id, "dispatch_id": d.id, "unit_id": d.unit_id})
+    await emit("incident_updated", incident_to_out(db, inc))
+    return {"ok": True, "unit": unit.name if unit else d.unit_id}
+
+
+@router.post("/{incident_id}/resolve", response_model=IncidentOut)
+async def resolve(incident_id: int, db: Session = Depends(get_db)):
+    inc = db.get(Incident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    if inc.status == "resolved":
+        raise HTTPException(status_code=409, detail="Already resolved")
+    dispatch_engine.resolve_incident(db, inc)
+    db.refresh(inc)
+    out = incident_to_out(db, inc)
+    logger.info("Incident #%d resolved (score=%s)", inc.id, (out.get("mission_result") or {}).get("score"))
+    await emit("incident_resolved", out)
+    await emit("mission_completed", out.get("mission_result") or {"incident_id": inc.id})
+    return out
