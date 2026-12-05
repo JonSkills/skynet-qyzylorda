@@ -147,9 +147,10 @@ export default function RoutePanel() {
                 </span>
                 <span className="flex-1 text-right text-[10px] text-slate-300 font-mono tabular-nums">
                   {Math.round(opt.distance_m / 100) / 10} км
+                  {opt.has_restrictions ? <span className="ml-1 text-[8px] text-amber-400">⚠огр.</span> : null}
                 </span>
-                <span className="w-[74px] text-right text-[10px] text-cc-cyan font-mono tabular-nums" title="ESTIMATED ETA — SIMULATION">
-                  {fmtEta(opt.time_sec)}
+                <span className="w-[82px] text-right text-[10px] text-cc-cyan font-mono tabular-nums" title="SIMULATED ETA (ускоренная модель)">
+                  {fmtEta(opt.eta_sim_sec ?? opt.time_sec)} <span className="text-[7px] text-slate-500">SIM</span>
                 </span>
                 {opt.recommended && (
                   <span className="text-[8px] px-1 rounded bg-emerald-500/15 text-emerald-400 font-bold shrink-0">РЕКО</span>
@@ -158,7 +159,7 @@ export default function RoutePanel() {
             );
           })}
           <div className="flex items-center justify-between px-1 pt-0.5">
-            <span className="text-[8px] text-slate-600 tracking-wider">ETA — SIMULATION (демо-скорости, не обещание)</span>
+            <span className="text-[8px] text-slate-500 tracking-wider">SIMULATED ETA (демо-скорости)</span>
             <span className="text-[8px] text-slate-600">
               {routeOptions.routing?.engine ?? ""}
               {routeOptions.routing?.edges ? ` · ${routeOptions.routing.edges} seg` : ""}

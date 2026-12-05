@@ -43,6 +43,8 @@ def req(method: str, path: str, body: dict | None = None, expect: int = 200):
     except urllib.error.HTTPError as e:
         code = e.code
         raw = e.read().decode("utf-8", "replace")
+    except urllib.error.URLError as e:
+        return 0, str(e.reason), False
     try:
         parsed = json.loads(raw) if raw else None
     except json.JSONDecodeError:
@@ -220,6 +222,27 @@ if arr:
           f"code={code}")
     check("mission timeline shows route_recalculated",
           any(e.get("type") == "route_recalculated" for e in (res.get("mission_result") or {}).get("timeline", [])))
+
+code, sr, ok = req("POST", "/api/routes/calculate", {
+    "start_lat": 44.8055, "start_lng": 65.7450,
+    "end_lat": 44.8060, "end_lng": 65.7865,
+    "mode": "optimal"
+})
+check("POST /api/routes/calculate works", ok and len(sr.get("points", [])) >= 2, f"code={code}")
+
+code, cmp, ok = req("POST", "/api/routes/compare", {
+    "start_lat": 44.8055, "start_lng": 65.7450,
+    "end_lat": 44.8060, "end_lng": 65.7865,
+})
+check("POST /api/routes/compare returns options", ok and len(cmp.get("options", [])) >= 2, f"code={code}")
+
+code, an_txt, ok = req("POST", "/api/incidents/analyze", {
+    "text": "В доме сильный пожар на 3 этаже, дым, внутри человек!"
+})
+check("POST /api/incidents/analyze works", ok and an_txt.get("category") == "fire", f"code={code}")
+
+code, rlist, ok = req("GET", "/api/routes")
+check("GET /api/routes returns persisted routes", ok and isinstance(rlist, list) and len(rlist) >= 1, f"code={code}")
 
 req("POST", "/api/simulation/stop")
 req("POST", "/api/demo/reset")

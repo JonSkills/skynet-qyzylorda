@@ -17,6 +17,7 @@ export default function Landing() {
   const [online, setOnline] = useState<boolean | null>(null);
   const [health, setHealth] = useState<HealthOut | null>(null);
   const [routing, setRouting] = useState<{ engine: string; edges?: number; nodes?: number } | null>(null);
+  const [scenarioCount, setScenarioCount] = useState<number | null>(null);
 
   useEffect(() => {
     let stop = false;
@@ -28,6 +29,10 @@ export default function Landing() {
         setHealth(h);
       })
       .catch(() => !stop && setOnline(false));
+    api.scenarios
+      .list()
+      .then((list) => !stop && setScenarioCount(list.length))
+      .catch(() => undefined);
     const pollRouting = () =>
       api
         .sim
@@ -46,7 +51,7 @@ export default function Landing() {
   const routingLabel = routing ? (routing.engine === "OSRM" ? "OSRM" : `ROAD GRAPH${routing.edges ? ` · ${routing.edges} seg` : ""}`) : "…";
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-cc-bg text-slate-200 flex flex-col">
+    <div className="relative min-h-full w-full overflow-x-hidden overflow-y-auto bg-cc-bg text-slate-200 flex flex-col">
       {/* background layers */}
       <div className="absolute inset-0 landing-grid" />
       <div className="absolute inset-0 landing-glow" />
@@ -58,7 +63,7 @@ export default function Landing() {
           <span className={`w-2 h-2 rounded-full ${online ? "bg-cc-ok animate-pulse" : online === false ? "bg-cc-critical" : "bg-slate-600"}`} />
           {online ? "SYSTEM ONLINE" : online === false ? "SYSTEM OFFLINE" : "CONNECTING…"}
         </span>
-        <span>QYZYLORDA · 44.8067° N, 65.7810° E · DEMO</span>
+        <span>QYZYLORDA · 44.8067° N, 65.5095° E · DEMO</span>
       </div>
 
       {/* hero */}
@@ -94,6 +99,7 @@ export default function Landing() {
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-[11px] tracking-wider">
           <Chip label="AI ENGINE" value={aiLabel} tone={health?.ai_engine === "groq" ? "ok" : "warn"} />
           <Chip label="ROUTING" value={`${routingLabel}${online ? "" : " (OFFLINE)"}`} tone={online ? "ok" : "bad"} />
+          <Chip label="SCENARIOS" value={scenarioCount != null ? `${scenarioCount} DEMO` : "…"} tone="ok" />
           <Chip label="MODE" value={health?.demo_mode ? "DEMO" : "LIVE"} tone="warn" />
         </div>
 
@@ -118,8 +124,7 @@ export default function Landing() {
 
         <p className="mt-8 flex items-center gap-2 text-[11px] text-slate-500 max-w-xl text-center">
           <MapPinned className="w-3.5 h-3.5 shrink-0" />
-          Симуляция диспетчеризации для города Кызылорды: карта, подразделения и события — демонстрационные (DEMO),
-          не являются данными действующих экстренных служб.
+          DEMO SYSTEM — NOT A REAL EMERGENCY SERVICE. Симуляция диспетчеризации для города Кызылорды: карта, подразделения и события являются демонстрационными.
         </p>
       </div>
 

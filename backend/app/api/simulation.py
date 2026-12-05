@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Call, Dispatch, Incident, IncidentEvent, Unit
+from ..models import Call, Dispatch, Incident, IncidentEvent, RoadClosure, Unit
 from ..schemas.sim import SimulationStateOut, SpeedRequest
 from ..services.api_helpers import call_to_out, incident_to_out, unit_to_out
 from ..services.dispatch_engine import add_event
@@ -81,6 +81,8 @@ async def reset(db: Session = Depends(get_db)):
     for inc in db.scalars(select(Incident).where(Incident.status != "resolved")).all():
         if inc.status in ("dispatched", "responding"):
             inc.status = "awaiting_dispatch"
+    for rc in db.scalars(select(RoadClosure)).all():
+        db.delete(rc)
     add_event(db, None, "simulation_reset", "Симуляция сброшена: подразделения на базах, время обнулено")
     db.commit()
     sim.state = "stopped"

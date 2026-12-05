@@ -13,9 +13,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Dispatch, Incident, IncidentEvent, Unit
+from ..models import Dispatch, Incident, IncidentEvent, Route, Unit
 from . import gis_engine
-from .gis_engine import haversine_m
 from .economy import incident_payout, incident_rep
 
 logger = logging.getLogger("skynet.dispatch")
@@ -44,10 +43,13 @@ def required_services(incident: Incident) -> list[str]:
 
 
 async def recommend(db: Session, incident: Incident) -> dict:
-    """Nearest available unit per required service + ETA + route method."""
+    """Nearest available unit per required service by ROAD ROUTE ETA + alternatives + reasoning."""
+    from .simulation_engine import sim
+
     if incident.latitude is None or incident.longitude is None:
         raise HTTPException(status_code=422, detail="Incident has no coordinates")
     needed = [s for s in required_services(incident) if s in SERVICE_TYPES] or ["police"]
+    blocked = sim.blocked_edges()
     recs = []
     warnings = []
     for svc in needed:
@@ -57,17 +59,39 @@ async def recommend(db: Session, incident: Incident) -> dict:
         if not units:
             warnings.append(f"Нет свободных подразделений типа «{svc}»")
             continue
-        best = min(units, key=lambda u: haversine_m(u.latitude, u.longitude, incident.latitude, incident.longitude))
-        route = await gis_engine.build_route((best.latitude, best.longitude), (incident.latitude, incident.longitude))
-        eta = route["distance_m"] / (best.speed_kmh / 3.6)
+        evaluated = []
+        for u in units:
+            route = await gis_engine.build_route(
+                (u.latitude, u.longitude),
+                (incident.latitude, incident.longitude),
+                mode="optimal",
+                blocked_edges=blocked,
+            )
+            eta = route["distance_m"] / (u.speed_kmh / 3.6) if u.speed_kmh else route["duration_sec"]
+            evaluated.append((eta, route["distance_m"], u, route))
+        evaluated.sort(key=lambda item: (item[0], item[1]))
+        eta, dist_m, best, route = evaluated[0]
+        alts = [
+            {
+                "unit_id": alt_u.id,
+                "unit_name": alt_u.name,
+                "distance_m": round(alt_d, 1),
+                "eta_sec": round(alt_eta, 0),
+                "route_method": alt_r["method"],
+            }
+            for alt_eta, alt_d, alt_u, alt_r in evaluated[1:]
+        ]
         recs.append(
             {
                 "service": svc,
                 "unit_id": best.id,
                 "unit_name": best.name,
-                "distance_m": round(route["distance_m"], 1),
+                "distance_m": round(dist_m, 1),
                 "eta_sec": round(eta, 0),
+                "eta_sim_sec": round(eta / max(1, sim.speed), 1),
                 "route_method": route["method"],
+                "reason": f"Минимальное дорожное ETA: ~{eta / 60:.1f} мин ({dist_m / 1000:.2f} км)",
+                "alternatives": alts,
             }
         )
     return {"incident_id": incident.id, "recommendations": recs, "warnings": warnings}
@@ -80,8 +104,10 @@ def _validate_incident(incident: Incident) -> None:
         raise HTTPException(status_code=409, detail=f"Cannot dispatch: incident status is {incident.status}")
 
 
-async def dispatch_units(db: Session, incident: Incident, unit_ids: list[int]) -> list[Dispatch]:
+async def dispatch_units(db: Session, incident: Incident, unit_ids: list[int], mode: str = "optimal") -> list[Dispatch]:
     """Assign units to the incident. Atomic: all-or-nothing."""
+    from .simulation_engine import sim
+
     _validate_incident(incident)
     if incident.latitude is None or incident.longitude is None:
         raise HTTPException(status_code=422, detail="Incident has no coordinates")
@@ -91,6 +117,7 @@ async def dispatch_units(db: Session, incident: Incident, unit_ids: list[int]) -
         raise HTTPException(status_code=422, detail="Duplicate unit ids in request")
 
     now = datetime.utcnow()
+    blocked = sim.blocked_edges()
     new_dispatches: list[Dispatch] = []
     for uid in unit_ids:
         unit = next((u for u in units if u.id == uid), None)
@@ -104,8 +131,25 @@ async def dispatch_units(db: Session, incident: Incident, unit_ids: list[int]) -
                 status_code=409,
                 detail=f"Бригада {unit.name} занята (статус: {unit.status}) — нельзя назначить повторно",
             )
-        route = await gis_engine.build_route((unit.latitude, unit.longitude), (incident.latitude, incident.longitude))
-        eta = route["distance_m"] / (unit.speed_kmh / 3.6)
+        route = await gis_engine.build_route(
+            (unit.latitude, unit.longitude),
+            (incident.latitude, incident.longitude),
+            mode=mode,
+            blocked_edges=blocked,
+        )
+        eta = route["distance_m"] / (unit.speed_kmh / 3.6) if unit.speed_kmh else route["duration_sec"]
+        route_row = Route(
+            unit_id=unit.id,
+            incident_id=incident.id,
+            geometry=json.dumps({"type": "LineString", "coordinates": [[p[1], p[0]] for p in route["points"]]}),
+            distance=round(route["distance_m"], 1),
+            duration=round(eta, 1),
+            route_type=mode,
+            routing_provider=route["method"],
+            created_at=now,
+        )
+        db.add(route_row)
+        db.flush()
         d = Dispatch(
             incident_id=incident.id,
             unit_id=unit.id,
@@ -113,6 +157,8 @@ async def dispatch_units(db: Session, incident: Incident, unit_ids: list[int]) -
             estimated_sec=round(eta, 0),
             distance_m=round(route["distance_m"], 1),
             route_method=route["method"],
+            route_mode=mode,
+            route_id=route_row.id,
             route_points=json.dumps(route["points"]),
             traveled_m=0.0,
             created_at=now,
@@ -121,7 +167,7 @@ async def dispatch_units(db: Session, incident: Incident, unit_ids: list[int]) -
         new_dispatches.append(d)
         unit.status = "en_route"
         unit.current_incident_id = incident.id
-        add_event(db, incident.id, "unit_dispatched", f"Назначено подразделение: {unit.name} (ETA ~{eta / 60:.1f} мин)")
+        add_event(db, incident.id, "unit_dispatched", f"Назначено подразделение: {unit.name} (ETA ~{eta / 60:.1f} мин, {route['method']})")
 
     if incident.status in ("new", "analyzing", "awaiting_dispatch"):
         incident.status = "dispatched"

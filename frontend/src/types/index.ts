@@ -21,6 +21,13 @@ export interface AIAnalysis {
   engine: "groq" | "fallback";
 }
 
+export interface DialogueTurn {
+  question: string;
+  answer: string;
+  topic?: string;
+  known?: boolean;
+}
+
 export interface CallOut {
   id: number;
   text: string;
@@ -31,6 +38,7 @@ export interface CallOut {
   caller_name: string | null;
   caller_language: string | null;
   analysis: AIAnalysis | null;
+  dialogue?: DialogueTurn[];
   created_at: string;
 }
 
@@ -54,7 +62,10 @@ export interface DispatchOut {
   status: "en_route" | "on_scene" | "cancelled" | "returned" | string;
   estimated_sec: number | null;
   distance_m: number | null;
+  traveled_m?: number;
   route_method: string;
+  route_mode?: string;
+  route_id?: number | null;
   route_points: [number, number][];
   created_at: string | null;
   completed_at: string | null;
@@ -111,13 +122,24 @@ export interface IncidentOut {
   mission_result: MissionResult | null;
 }
 
+export interface RecommendationAlt {
+  unit_id: number;
+  unit_name: string;
+  distance_m: number;
+  eta_sec: number;
+  route_method: string;
+}
+
 export interface Recommendation {
   service: Service;
   unit_id: number;
   unit_name: string;
   distance_m: number;
   eta_sec: number;
+  eta_sim_sec?: number;
   route_method: string;
+  reason?: string;
+  alternatives?: RecommendationAlt[];
 }
 
 export interface AnalyticsSummary {
@@ -132,6 +154,8 @@ export interface AnalyticsSummary {
   repeat_calls: number;
   open_calls: number;
   total_calls: number;
+  route_recalculations?: number;
+  completed_scenarios?: number;
 }
 
 export interface SimState {
@@ -167,6 +191,11 @@ export interface RouteOption {
   points: [number, number][];
   distance_m: number;
   time_sec: number;
+  eta_real_sec?: number;
+  eta_sim_sec?: number;
+  cost?: number;
+  has_restrictions?: boolean;
+  routing_provider?: string;
   recommended: boolean;
 }
 
@@ -197,7 +226,7 @@ export interface RouteRecalc {
   message: string;
 }
 
-export type GuidedStatus = "idle" | "running" | "stopped" | "done" | "error";
+export type GuidedStatus = "idle" | "running" | "paused" | "stopped" | "done" | "error";
 
 export interface GuidedState {
   active: boolean;

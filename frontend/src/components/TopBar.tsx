@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { BookOpen, ChevronDown, ChevronUp, Cpu, GraduationCap, PanelBottom, PanelLeft, PanelRight, Radar, Route as RouteIcon, Wifi, WifiOff } from "lucide-react";
-import { setBottomOpen, setHelpOpen, setLeftOpen, setRightOpen, setTutorialOpen, useApp } from "../store";
+import { BarChart3, Bell, BookOpen, ChevronDown, ChevronUp, Cpu, DollarSign, GraduationCap, PanelBottom, PanelLeft, PanelRight, Play, Radar, Route as RouteIcon, Wifi, WifiOff } from "lucide-react";
+import { clearNotifications, setAnalyticsOpen, setBottomOpen, setHelpOpen, setLeftOpen, setRightOpen, setShiftOpen, setTutorialOpen, useApp } from "../store";
+import { startGuidedDemo } from "../services/guidedDemo";
 import { connect, disconnect } from "../services/websocket";
 
 function useClock() {
@@ -27,9 +28,10 @@ function PanelBtn({ title, active, onClick, children }: { title: string; active:
 }
 
 export default function TopBar() {
-  const { connected, aiEngine, sim, demoMode, leftOpen, rightOpen, bottomOpen } = useApp();
+  const { connected, aiEngine, sim, demoMode, leftOpen, rightOpen, bottomOpen, notifications, guided } = useApp();
   const now = useClock();
   const [wide, setWide] = useState(() => window.matchMedia("(min-width: 1024px)").matches);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   useEffect(() => {
     connect();
@@ -86,14 +88,78 @@ export default function TopBar() {
       </div>
 
       <span
+        className="hidden md:inline-block font-mono text-[10px] text-slate-400 px-2 py-0.5 rounded bg-cc-panel2 border border-cc-border shrink-0"
+        title="Текущая дата и время"
+      >
+        {now.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" })}{" "}
+        <b className="text-slate-200">{now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</b>
+      </span>
+
+      <span
         className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold tracking-wider border shrink-0 ${
           demoMode ? "bg-red-500/10 border-red-500/40 text-red-400" : "bg-emerald-500/10 border-emerald-500/40 text-emerald-400"
         }`}
-        title="DEMO MODE — симулированные данные, не реальная служба 112"
+        title="DEMO SYSTEM — NOT A REAL EMERGENCY SERVICE"
       >
         <span className={`w-1.5 h-1.5 rounded-full ${demoMode ? "bg-red-500 skn-blink" : "bg-emerald-500"}`} />
         {demoMode ? "DEMO" : "LIVE"}
       </span>
+
+      {!guided.active && (
+        <button
+          onClick={() => startGuidedDemo()}
+          title="Запустить управляемую демонстрацию (60–90 сек)"
+          className="hidden sm:flex items-center gap-1 px-2 py-1 rounded bg-cc-cyan/15 border border-cc-cyan/50 text-cc-cyan text-[10px] font-bold hover:bg-cc-cyan/25 shrink-0"
+        >
+          <Play size={11} />
+          <span className="hidden xl:inline">LIVE DEMO</span>
+        </button>
+      )}
+
+      {/* notifications popover */}
+      <div className="relative shrink-0">
+        <button
+          onClick={() => setNotifOpen((v) => !v)}
+          title="Уведомления"
+          className="relative flex items-center justify-center w-7 h-7 rounded bg-cc-panel2 border border-cc-border text-slate-400 hover:text-cyan-300"
+        >
+          <Bell size={13} />
+          {notifications.length > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-cc-cyan text-cc-bg text-[8px] font-black flex items-center justify-center">
+              {notifications.length > 9 ? "9+" : notifications.length}
+            </span>
+          )}
+        </button>
+        {notifOpen && (
+          <div className="absolute right-0 mt-1.5 w-80 max-h-72 overflow-y-auto bg-cc-panel border border-cc-border rounded shadow-2xl z-[1400] p-2">
+            <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-cc-border">
+              <span className="text-[10px] font-bold tracking-wider text-slate-300">УВЕДОМЛЕНИЯ ({notifications.length})</span>
+              {notifications.length > 0 && (
+                <button onClick={clearNotifications} className="text-[9px] text-slate-500 hover:text-cyan-300">
+                  Очистить
+                </button>
+              )}
+            </div>
+            {notifications.length === 0 ? (
+              <div className="py-4 text-center text-[10px] text-slate-600">Пока нет уведомлений</div>
+            ) : (
+              <div className="space-y-1">
+                {notifications.map((n) => (
+                  <div key={n.id} className="text-[10px] px-2 py-1 rounded bg-cc-panel2 border border-cc-border/50">
+                    <div className="flex items-center justify-between text-[8px] text-slate-500 font-mono">
+                      <span className={n.kind === "critical" ? "text-red-400" : n.kind === "warn" ? "text-amber-400" : n.kind === "ok" ? "text-emerald-400" : "text-cyan-400"}>
+                        {n.kind.toUpperCase()}
+                      </span>
+                      <span>{n.ts}</span>
+                    </div>
+                    <div className="text-slate-300 leading-snug">{n.text}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* panel toggles (wide only) */}
       {wide && (
@@ -111,6 +177,22 @@ export default function TopBar() {
       )}
 
       <div className="flex items-center gap-1 shrink-0">
+        <button
+          onClick={() => setShiftOpen(true)}
+          title="Сводка о смене: доходы, репутация, эффективность"
+          className="flex items-center gap-1 px-2 py-1 rounded bg-amber-500/10 border border-amber-500/35 text-amber-300 text-[10px] font-bold hover:bg-amber-500/20"
+        >
+          <DollarSign size={13} />
+          <span className="hidden xl:inline">СВОДКА</span>
+        </button>
+        <button
+          onClick={() => setAnalyticsOpen(true)}
+          title="Аналитика и графики"
+          className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-500/10 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold hover:bg-cyan-500/20"
+        >
+          <BarChart3 size={13} />
+          <span className="hidden xl:inline">АНАЛИТИКА</span>
+        </button>
         <button
           onClick={() => setTutorialOpen(true)}
           title="Пошаговый туториал (руководство по системе)"

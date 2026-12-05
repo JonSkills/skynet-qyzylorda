@@ -110,6 +110,7 @@ export default function IncomingCalls() {
               <option value="traffic_accident">Demo: ДТП (сценарий)</option>
               <option value="flood_road">Demo: Затопление (сценарий)</option>
               <option value="multiple_incidents">Demo: Множественные (сценарий)</option>
+              <option value="route_recalc_demo">Demo: Перестроение (сценарий)</option>
             </select>
             <button
               onClick={fillDemo}

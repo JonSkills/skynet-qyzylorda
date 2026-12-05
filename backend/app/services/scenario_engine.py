@@ -15,8 +15,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Call, Caller, Scenario
-from . import caller_engine
+from . import ai_engine, caller_engine
 from .simulation_engine import sim
+from ..ws import emit
 
 logger = logging.getLogger("skynet.scenario")
 
@@ -30,7 +31,27 @@ def get_scenario_config(db: Session, scenario_id: str) -> dict:
     return json.loads(sc.configuration or "{}")
 
 
-def create_call_from_def(db: Session, call_def: dict, scenario_id: str | None, call_index: int | None = None) -> Call:
+async def attach_analysis(db: Session, call: Call) -> None:
+    """Run AI triage on a call (fallback/Groq) and persist the result.
+    Scenario calls get the same instant analysis as free-form calls, so the
+    AI ANALYSIS panel is filled as soon as the dispatcher opens the call."""
+    import json
+
+    try:
+        analysis = await ai_engine.analyze(call.text, [], call.language)
+        call.analysis = json.dumps(analysis.model_dump(), ensure_ascii=False)
+        call.status = "in_progress"
+        db.commit()
+        db.refresh(call)
+        await emit(
+            "ai_analysis_completed",
+            {"call_id": call.id, "analysis": analysis.model_dump(), "engine": analysis.engine},
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Scenario call #%s: AI triage failed", call.id)
+
+
+async def create_call_from_def(db: Session, call_def: dict, scenario_id: str | None, call_index: int | None = None) -> Call:
     """Create a Call + scripted Caller from a scenario definition."""
     language = call_def.get("language", "ru")
     caller_def = call_def.get("caller", {})
@@ -56,17 +77,18 @@ def create_call_from_def(db: Session, call_def: dict, scenario_id: str | None, c
     db.add(call)
     db.commit()
     db.refresh(call)
+    await attach_analysis(db, call)
     return call
 
 
-def start_scenario(db: Session, scenario_id: str) -> dict:
+async def start_scenario(db: Session, scenario_id: str) -> dict:
     cfg = get_scenario_config(db, scenario_id)
     created: list[int] = []
     scheduled = 0
     for i, call_def in enumerate(cfg.get("calls", [])):
         delay = float(call_def.get("delay_sec", 0))
         if delay <= 0:
-            call = create_call_from_def(db, call_def, scenario_id, i)
+            call = await create_call_from_def(db, call_def, scenario_id, i)
             created.append(call.id)
         else:
             sim.schedule(

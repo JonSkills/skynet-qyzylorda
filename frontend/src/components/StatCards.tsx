@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Gauge, PhoneIncoming, Siren, Users } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Flag, Gauge, PhoneIncoming, RefreshCw, Siren, Users } from "lucide-react";
 import { useApp } from "../store";
 
 function Card({ icon, label, value, accent }: { icon: React.ReactNode; label: string; value: string | number; accent?: string }) {
@@ -25,7 +25,9 @@ export default function StatCards() {
       <Card icon={<CheckCircle2 size={15} />} label="Закрыто" value={a?.resolved_incidents ?? "—"} accent="text-emerald-400" />
       <Card icon={<Users size={15} />} label="Бригады своб." value={a ? `${a.units_available}/${units.length || "—"}` : "—"} accent="text-emerald-400" />
       <Card icon={<Gauge size={15} />} label="В работе" value={a?.units_busy ?? busy ?? "—"} accent="text-orange-400" />
-      <Card icon={<PhoneIncoming size={15} />} label="Ср. реакция" value={a?.avg_response_sec != null ? `${Math.round(a.avg_response_sec)}с` : "—"} accent="text-cyan-400" />
+      <Card icon={<PhoneIncoming size={15} />} label="Ср. реакция (SIM)" value={a?.avg_response_sec != null ? `${Math.round(a.avg_response_sec)}с` : "—"} accent="text-cyan-400" />
+      <Card icon={<RefreshCw size={15} />} label="Перестроения" value={a?.route_recalculations ?? 0} accent="text-amber-300" />
+      <Card icon={<Flag size={15} />} label="Сценарии" value={a?.completed_scenarios ?? 0} accent="text-purple-400" />
     </div>
   );
 }

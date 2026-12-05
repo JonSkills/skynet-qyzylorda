@@ -21,9 +21,9 @@ logger = logging.getLogger("skynet.gis")
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
-# Qyzylorda city centre (public geographic reference)
-CITY_CENTER = (44.8067, 65.7810)  # (lat, lng)
-CITY_ZOOM = 14
+# Qyzylorda city centre — OSM place=city node (Nominatim)
+CITY_CENTER = (44.8427, 65.5036)  # (lat, lng)
+CITY_ZOOM = 13
 
 
 def haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -76,8 +76,10 @@ def _detour_route(a: tuple[float, float], b: tuple[float, float]) -> list[list[f
     return _lerp_route(a, via) + _lerp_route(via, b)[1:]
 
 
-async def fetch_osrm_route(a: tuple[float, float], b: tuple[float, float]) -> list[list[float]] | None:
-    """Try OSRM; return [ [lat,lng], ... ] or None on any failure.
+async def fetch_osrm_route(
+    a: tuple[float, float], b: tuple[float, float], alternatives: bool = False
+) -> list[dict] | None:
+    """Try OSRM; return list of {points, distance_m, duration_sec} or None on failure.
 
     Rejects degenerate results (route much shorter than the straight line —
     happens when the OSRM server cannot actually serve this region).
@@ -87,23 +89,35 @@ async def fetch_osrm_route(a: tuple[float, float], b: tuple[float, float]) -> li
         return None
     try:
         coord = f"{a[1]},{a[0]};{b[1]},{b[0]}"
+        alt_flag = "true" if alternatives else "false"
         async with httpx.AsyncClient(timeout=settings.osrm_timeout_sec) as client:
-            r = await client.get(f"{url.rstrip('/')}/route/v1/driving/{coord}?overview=full&geometries=geojson")
+            r = await client.get(
+                f"{url.rstrip('/')}/route/v1/driving/{coord}?overview=full&geometries=geojson&alternatives={alt_flag}&steps=true"
+            )
             r.raise_for_status()
             data = r.json()
             if data.get("code") != "Ok" or not data.get("routes"):
                 return None
-            g = data["routes"][0]["geometry"]["coordinates"]
-            if len(g) < 2:
-                return None
-            route_m = data["routes"][0].get("distance", 0.0)
             straight_m = haversine_m(a[0], a[1], b[0], b[1])
-            if straight_m > 0 and route_m < straight_m * 0.7:
-                logger.info("OSRM route rejected (degenerate: %.0fm vs straight %.0fm)", route_m, straight_m)
-                return None
-            return [[c[1], c[0]] for c in g]  # OSM [lng,lat] -> [lat,lng]
+            parsed: list[dict] = []
+            for rt in data["routes"]:
+                g = rt.get("geometry", {}).get("coordinates", [])
+                if len(g) < 2:
+                    continue
+                route_m = rt.get("distance", 0.0)
+                if straight_m > 0 and route_m < straight_m * 0.7:
+                    logger.info("OSRM route rejected (degenerate: %.0fm vs straight %.0fm)", route_m, straight_m)
+                    continue
+                parsed.append(
+                    {
+                        "points": [[c[1], c[0]] for c in g],
+                        "distance_m": float(route_m or _route_distance([[c[1], c[0]] for c in g])),
+                        "duration_sec": float(rt.get("duration", 0.0)),
+                    }
+                )
+            return parsed or None
     except Exception as exc:  # noqa: BLE001
-        logger.info("OSRM unavailable (%s) — using straight-line demo route", exc.__class__.__name__)
+        logger.info("OSRM unavailable (%s) — using road_graph / fallback", exc.__class__.__name__)
         return None
 
 
@@ -114,33 +128,98 @@ async def build_route(
     mode: str = "optimal",
     blocked_edges: frozenset = frozenset(),
 ) -> dict:
-    """Build a route. Returns {points, distance_m, method, mode}.
+    """Build a route. Returns {points, distance_m, duration_sec, method, mode}.
 
-    Priority: OSRM (if configured) -> demo road network (Dijkstra over the
-    synthetic street grid, taxi-style) -> straight line (last resort).
-    mode: fastest | shortest | optimal. blocked_edges: closure edge keys
-    (road_graph._canon(a,b)) that the road network must avoid.
+    Priority:
+      1. OSRM (if configured AND no dynamic road closures are active) -> real road geometry.
+      2. Local road_graph (Dijkstra over the Qyzylorda street network, supports modes & closures).
+      3. Straight-line / detour fallback (explicitly marked as straight_demo, never called road route).
     """
-    osrm = await fetch_osrm_route(a, b)
-    if osrm is not None and len(osrm) >= 2:
-        return {"points": osrm, "distance_m": _route_distance(osrm), "method": "osrm", "mode": mode}
+    if not blocked_edges and not blocked:
+        osrm_routes = await fetch_osrm_route(a, b, alternatives=False)
+        if osrm_routes:
+            r0 = osrm_routes[0]
+            return {
+                "points": r0["points"],
+                "distance_m": r0["distance_m"],
+                "duration_sec": r0["duration_sec"],
+                "method": "osrm",
+                "mode": mode,
+            }
     try:
-        from .road_graph import route_on_roads
+        from .road_graph import route_on_roads, _EDGE_SPEEDS, DEFAULT_SPEED
 
         road_pts = route_on_roads(a, b, mode=mode, blocked=blocked_edges)
     except Exception as exc:  # noqa: BLE001
         logger.warning("road graph routing failed: %s", exc)
         road_pts = None
     if road_pts is not None and len(road_pts) >= 2:
+        dist_m = _route_distance(road_pts)
         method = "road_network_blocked" if (blocked_edges or blocked) else "road_network_demo"
-        return {"points": road_pts, "distance_m": _route_distance(road_pts), "method": method, "mode": mode}
+        return {
+            "points": road_pts,
+            "distance_m": dist_m,
+            "duration_sec": round(dist_m / (settings.base_unit_speed_kmh / 3.6), 1),
+            "method": method,
+            "mode": mode,
+        }
     if blocked:
         points = _detour_route(a, b)
         method = "straight_demo_detour"
     else:
         points = _lerp_route(a, b)
         method = "straight_demo"
-    return {"points": points, "distance_m": _route_distance(points), "method": method, "mode": mode}
+    dist_m = _route_distance(points)
+    return {
+        "points": points,
+        "distance_m": dist_m,
+        "duration_sec": round(dist_m / (settings.base_unit_speed_kmh / 3.6), 1),
+        "method": method,
+        "mode": mode,
+    }
+
+
+async def compare_routes(
+    a: tuple[float, float],
+    b: tuple[float, float],
+    blocked_edges: frozenset = frozenset(),
+    unit_speed_kmh: float | None = None,
+    sim_speed: int = 1,
+) -> list[dict]:
+    """Compare route alternatives between two coordinates (OSRM if unblocked & configured, else road_graph)."""
+    spd_mps = (unit_speed_kmh or settings.base_unit_speed_kmh) / 3.6
+    if not blocked_edges:
+        osrm_routes = await fetch_osrm_route(a, b, alternatives=True)
+        if osrm_routes:
+            out = []
+            for idx, r in enumerate(osrm_routes[:3]):
+                t_real = r["duration_sec"] or (r["distance_m"] / spd_mps)
+                out.append(
+                    {
+                        "label": chr(ord("A") + idx),
+                        "mode": "optimal" if idx == 0 else f"alternative_{idx}",
+                        "points": r["points"],
+                        "distance_m": round(r["distance_m"], 1),
+                        "time_sec": round(t_real, 1),
+                        "eta_real_sec": round(t_real, 1),
+                        "eta_sim_sec": round(t_real / max(1, sim_speed), 1),
+                        "cost": round(t_real, 1),
+                        "has_restrictions": False,
+                        "routing_provider": "osrm",
+                        "recommended": idx == 0,
+                    }
+                )
+            return out
+
+    from .road_graph import route_options
+
+    opts = route_options(a, b, blocked=blocked_edges)
+    for o in opts:
+        t_unit = o["distance_m"] / spd_mps if unit_speed_kmh else o["time_sec"]
+        o["time_sec"] = round(t_unit, 1)
+        o["eta_real_sec"] = round(t_unit, 1)
+        o["eta_sim_sec"] = round(t_unit / max(1, sim_speed), 1)
+    return opts
 
 
 def _route_distance(points: list[list[float]]) -> float:
@@ -166,8 +245,8 @@ def position_along(points: list[list[float]], target_m: float) -> tuple[float, f
 
 
 def in_bounds(lat: float, lng: float) -> bool:
-    """Rough sanity check: inside Qyzylorda metro bbox."""
-    return 44.62 <= lat <= 45.05 and 65.55 <= lng <= 66.05
+    """Rough sanity check: inside Qyzylorda city bbox."""
+    return 44.70 <= lat <= 44.95 and 65.35 <= lng <= 65.65
 
 
 def routing_status() -> dict:

@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Call, Caller, Dispatch, Incident, IncidentEvent, Unit
+from ..models import Call, Caller, Dispatch, Incident, IncidentEvent, RoadClosure, Route, Unit
 from ..services.simulation_engine import sim
 from ..ws import emit
 
@@ -28,6 +28,10 @@ async def reset_demo(db: Session = Depends(get_db)):
         db.delete(caller)
     for d in db.scalars(select(Dispatch)).all():
         db.delete(d)
+    for r in db.scalars(select(Route)).all():
+        db.delete(r)
+    for rc in db.scalars(select(RoadClosure)).all():
+        db.delete(rc)
     for e in db.scalars(select(IncidentEvent)).all():
         db.delete(e)
     incidents = db.scalars(select(Incident).where(Incident.is_demo == True)).all()  # noqa: E712

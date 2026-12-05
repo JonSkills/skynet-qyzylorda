@@ -13,8 +13,15 @@ class IncidentCreate(BaseModel):
     summary: str | None = Field(default=None, max_length=500)
 
 
+class IncidentAnalyzeRequest(BaseModel):
+    text: str = Field(min_length=3, max_length=2000)
+    language: str | None = Field(default=None, pattern=r"^(ru|kk)$")
+    dialogue: list[dict] = Field(default_factory=list)
+
+
 class DispatchRequest(BaseModel):
     unit_ids: list[int] = Field(min_length=1, max_length=10)
+    mode: str = Field(default="optimal", pattern=r"^(fastest|shortest|optimal)$")
 
 
 class DispatchOut(BaseModel):
@@ -26,7 +33,11 @@ class DispatchOut(BaseModel):
     status: str
     estimated_sec: float | None
     distance_m: float | None
+    traveled_m: float = 0.0
     route_method: str
+    route_mode: str = "optimal"
+    route_id: int | None = None
+    route_points: list = []
     created_at: datetime
     completed_at: datetime | None
 
@@ -86,6 +97,7 @@ class IncidentOut(BaseModel):
     latitude: float | None
     longitude: float | None
     status: str
+    services_required: list[str] = []
     ai_engine: str | None
     created_at: datetime
     updated_at: datetime

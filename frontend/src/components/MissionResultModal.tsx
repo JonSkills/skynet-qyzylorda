@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useApp, getState } from "../store";
 import { CATEGORY_META, PRIORITY_META } from "../types";
+import ShiftSummary from "./ShiftSummary";
 
 export default function MissionResultModal() {
   const { lastMission } = useApp();
@@ -64,6 +65,11 @@ export default function MissionResultModal() {
           <span className="text-[9px] text-slate-500 ml-auto">
             {m.services_missing && m.services_missing.length > 0 ? `недо: ${m.services_missing.join(", ")}` : "все нужные службы направлены"}
           </span>
+        </div>
+
+        <div className="px-4 py-2 border-b border-cc-border">
+          <div className="text-[10px] font-bold tracking-wider text-red-300 mb-1">СВОДКА О СМЕНЕ</div>
+          <ShiftSummary embedded />
         </div>
 
         <div className="px-4 py-2">

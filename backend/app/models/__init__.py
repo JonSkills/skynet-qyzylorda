@@ -5,6 +5,8 @@ from .unit import Unit
 from .dispatch import Dispatch
 from .incident_event import IncidentEvent
 from .scenario import Scenario
+from .route import Route
+from .road_closure import RoadClosure
 
 __all__ = [
     "Incident",
@@ -14,4 +16,6 @@ __all__ = [
     "Dispatch",
     "IncidentEvent",
     "Scenario",
+    "Route",
+    "RoadClosure",
 ]

@@ -17,15 +17,17 @@ function Row({ label, value, color }: { label: string; value: string; color?: st
 }
 
 /** СВОДКА О СМЕНЕ — game economy panel (911-Operator style). */
-export default function ShiftSummary() {
+export default function ShiftSummary({ embedded = false }: { embedded?: boolean }) {
   const { shift } = useApp();
 
   if (!shift) {
     return (
-      <div className="bg-cc-panel border border-cc-border rounded">
-        <div className="px-3 py-1.5 border-b border-cc-border">
-          <span className="text-[11px] font-bold tracking-wider text-slate-200">СВОДКА О СМЕНЕ</span>
-        </div>
+      <div className={embedded ? "" : "bg-cc-panel border border-cc-border rounded"}>
+        {!embedded && (
+          <div className="px-3 py-1.5 border-b border-cc-border">
+            <span className="text-[11px] font-bold tracking-wider text-slate-200">СВОДКА О СМЕНЕ</span>
+          </div>
+        )}
         <div className="px-3 py-2 text-[10px] text-slate-600">Загрузка…</div>
       </div>
     );
@@ -34,18 +36,8 @@ export default function ShiftSummary() {
   const m = shift.money;
   const effColor = shift.efficiency_pct >= 80 ? "#22c55e" : shift.efficiency_pct >= 50 ? "#eab308" : "#ef4444";
 
-  return (
-    <div className="bg-cc-panel border border-cc-border rounded">
-      <div
-        className="flex items-center gap-2 px-3 py-1.5 border-b border-cc-border"
-        style={{ background: "linear-gradient(90deg, #7f1d1d 0%, #450a0a 55%, transparent 100%)" }}
-      >
-        <DollarSign size={13} className="text-red-200" />
-        <span className="text-[11px] font-bold tracking-wider text-red-50">СВОДКА О СМЕНЕ</span>
-        <span className="flex-1" />
-        <span className="text-[9px] font-mono text-red-200/70">{shift.stats.resolved} решено</span>
-      </div>
-
+  const body = (
+    <>
       <div className="px-3 py-1.5">
         <Row label="В очереди" value={String(shift.stats.in_queue)} />
         <Row label="Пропущено вызовов" value={String(shift.stats.ignored)} color={shift.stats.ignored ? "#ef4444" : undefined} />
@@ -81,6 +73,25 @@ export default function ShiftSummary() {
           </span>
         </div>
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return <div>{body}</div>;
+  }
+
+  return (
+    <div className="bg-cc-panel border border-cc-border rounded">
+      <div
+        className="flex items-center gap-2 px-3 py-1.5 border-b border-cc-border"
+        style={{ background: "linear-gradient(90deg, #7f1d1d 0%, #450a0a 55%, transparent 100%)" }}
+      >
+        <DollarSign size={13} className="text-red-200" />
+        <span className="text-[11px] font-bold tracking-wider text-red-50">СВОДКА О СМЕНЕ</span>
+        <span className="flex-1" />
+        <span className="text-[9px] font-mono text-red-200/70">{shift.stats.resolved} решено</span>
+      </div>
+      {body}
     </div>
   );
 }

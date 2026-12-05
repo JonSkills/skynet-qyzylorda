@@ -1,10 +1,17 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Crosshair, Navigation, Send, XCircle } from "lucide-react";
+import { Ban, CheckCircle2, Navigation, Send, XCircle } from "lucide-react";
 import { api } from "../services/api";
 import { pushToast, selectIncident, useApp } from "../store";
 import { CATEGORY_META, PRIORITY_META, SERVICE_META, STATUS_META } from "../types";
 import type { Recommendation, Service } from "../types";
 import RoutePanel from "./RoutePanel";
+
+function routeBadge(method: string) {
+  if (method === "osrm") return { label: "OSRM", cls: "bg-emerald-500/15 text-emerald-400", tip: "Маршрут по дорожной сети OSRM" };
+  if (method === "road_network_blocked") return { label: "DETOUR · ROAD", cls: "bg-amber-500/15 text-amber-300", tip: "Объезд по дорожной сети (учтены перекрытия)" };
+  if (method.startsWith("road_network")) return { label: "ROAD GRAPH", cls: "bg-cyan-500/15 text-cyan-300", tip: "Маршрут по дорожной сети Кызылорды (DEMO-граф)" };
+  return { label: "FALLBACK", cls: "bg-slate-600/30 text-slate-400", tip: "Резервный прямой маршрут (дорожный граф недоступен)" };
+}
 
 export default function DispatchPanel() {
   const { incidents, units, selectedIncidentId, pickMode } = useApp();
@@ -13,6 +20,7 @@ export default function DispatchPanel() {
   const [recs, setRecs] = useState<Recommendation[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [checked, setChecked] = useState<Record<number, boolean>>({});
+  const [routeMode, setRouteMode] = useState<"optimal" | "fastest" | "shortest">("optimal");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -47,8 +55,8 @@ export default function DispatchPanel() {
     }
     setBusy(true);
     try {
-      const res = await api.incidents.dispatch(inc.id, ids);
-      pushToast("ok", `Направлено: ${res.dispatched.length} подраздел(ение/ения)`);
+      const res = await api.incidents.dispatch(inc.id, ids, routeMode);
+      pushToast("ok", `Направлено: ${res.dispatched.length} подраздел(ение/ения) (${routeMode.toUpperCase()})`);
       setChecked({});
       setRecs([]);
     } catch (e) {
@@ -79,6 +87,15 @@ export default function DispatchPanel() {
       pushToast("critical", `Наряд: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function closeRoadAhead(dispatchId: number) {
+    try {
+      const r = await api.sim.closeRoad({ dispatch_id: dispatchId, message: "Перекрытие участка дороги (ручное, DEMO)" });
+      pushToast("warn", `Перекрытие ${r.closure.id} создано · перестроено маршрутов: ${r.recalculated.length}`);
+    } catch (e) {
+      pushToast("critical", `Перекрытие: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -147,22 +164,58 @@ export default function DispatchPanel() {
         {/* recommendations */}
         {recs.length > 0 && (
           <div className="space-y-1">
-            {recs.map((r) => (
-              <label key={r.unit_id} className={`flex items-center gap-2 px-2 py-1.5 rounded border cursor-pointer ${checked[r.unit_id] ? "border-cyan-500/50 bg-cyan-500/10" : "border-cc-border bg-cc-panel2"}`}>
-                <input type="checkbox" checked={!!checked[r.unit_id]} onChange={() => setChecked((c) => ({ ...c, [r.unit_id]: !c[r.unit_id] }))} className="accent-cyan-500" />
-                <span className="w-2 h-2 rounded-full" style={{ background: SERVICE_META[r.service]?.color }} />
-                <span className="text-[11px] text-slate-200 flex-1">{r.unit_name}</span>
-                <span className="text-[9px] text-slate-500 font-mono">
-                  {Math.round(r.distance_m / 100) / 10} км · ~{Math.round(r.eta_sec / 60 * 10) / 10} мин
-                </span>
-                <span
-                  className={`text-[8px] px-1 rounded ${r.route_method === "osrm" ? "bg-emerald-500/15 text-emerald-400" : "bg-slate-600/30 text-slate-400"}`}
-                  title={r.route_method === "osrm" ? "Маршрут по дорожной сети OSRM" : "Демо-маршрут по прямой (OSRM не подключён)"}
-                >
-                  {r.route_method === "osrm" ? "OSRM" : "DEMO-маршрут"}
-                </span>
-              </label>
-            ))}
+            <div className="flex items-center justify-between text-[9px] text-slate-500">
+              <span>Рекомендовано по дорожному ETA:</span>
+              <select
+                value={routeMode}
+                onChange={(e) => setRouteMode(e.target.value as "optimal" | "fastest" | "shortest")}
+                className="bg-cc-bg border border-cc-border rounded px-1.5 py-0.5 text-[9px] text-cyan-300 font-semibold"
+              >
+                <option value="optimal">Режим: OPTIMAL</option>
+                <option value="fastest">Режим: FASTEST</option>
+                <option value="shortest">Режим: SHORTEST</option>
+              </select>
+            </div>
+            {recs.map((r) => {
+              const badge = routeBadge(r.route_method);
+              return (
+                <div key={r.unit_id} className="space-y-0.5">
+                  <label className={`flex items-center gap-2 px-2 py-1.5 rounded border cursor-pointer ${checked[r.unit_id] ? "border-cyan-500/50 bg-cyan-500/10" : "border-cc-border bg-cc-panel2"}`}>
+                    <input type="checkbox" checked={!!checked[r.unit_id]} onChange={() => setChecked((c) => ({ ...c, [r.unit_id]: !c[r.unit_id] }))} className="accent-cyan-500" />
+                    <span className="w-2 h-2 rounded-full" style={{ background: SERVICE_META[r.service]?.color }} />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[11px] text-slate-200 truncate">{r.unit_name}</div>
+                      {r.reason && <div className="text-[8px] text-slate-500 truncate">{r.reason}</div>}
+                    </div>
+                    <span className="text-[9px] text-slate-400 font-mono shrink-0" title="SIMULATED ETA">
+                      {Math.round(r.distance_m / 100) / 10} км · ~{Math.round(r.eta_sec / 60 * 10) / 10}м (SIM)
+                    </span>
+                    <span className={`text-[8px] px-1 rounded shrink-0 ${badge.cls}`} title={badge.tip}>
+                      {badge.label}
+                    </span>
+                  </label>
+                  {r.alternatives && r.alternatives.length > 0 && (
+                    <div className="pl-4 flex flex-wrap gap-1">
+                      {r.alternatives.map((alt) => (
+                        <button
+                          key={alt.unit_id}
+                          type="button"
+                          onClick={() => setChecked((c) => ({ ...c, [r.unit_id]: false, [alt.unit_id]: true }))}
+                          className={`text-[8px] px-1.5 py-0.5 rounded border ${
+                            checked[alt.unit_id]
+                              ? "border-cyan-500/60 bg-cyan-500/15 text-cyan-200"
+                              : "border-cc-border/60 bg-cc-panel2/50 text-slate-400 hover:text-slate-200"
+                          }`}
+                          title="Выбрать альтернативное подразделение"
+                        >
+                          Альт: {alt.unit_name} ({(alt.distance_m / 1000).toFixed(1)} км · ~{Math.round(alt.eta_sec / 60 * 10) / 10}м)
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -208,16 +261,27 @@ export default function DispatchPanel() {
           <div>
             <div className="text-[9px] uppercase text-slate-500 mb-1">Активные назначения</div>
             {activeDispatches.map((d) => (
-              <div key={d.id} className="flex items-center gap-2 px-2 py-1 rounded bg-cc-panel2 border border-cc-border mb-1">
+              <div key={d.id} className="flex items-center gap-1.5 px-2 py-1 rounded bg-cc-panel2 border border-cc-border mb-1">
                 <Navigation size={11} className={d.status === "on_scene" ? "text-red-400" : "text-amber-400 skn-blink"} />
-                <span className="text-[10px] text-slate-200 flex-1">{unitName(d.unit_id)}</span>
-                <span className="text-[9px]" style={{ color: STATUS_META[d.status]?.color }}>
-                  {d.status === "en_route" ? `в пути · ETA ${Math.round((d.estimated_sec ?? 0) / 60 * 10) / 10} мин (SIM)` : "на месте"}
+                <span className="text-[10px] text-slate-200 flex-1 truncate">{unitName(d.unit_id)}</span>
+                <span className="text-[9px] shrink-0" style={{ color: STATUS_META[d.status]?.color }}>
+                  {d.status === "en_route"
+                    ? `в пути · SIM ETA ${Math.round(((d.estimated_sec ?? 0) / 60) * 10) / 10} мин`
+                    : "на месте"}
                 </span>
                 {d.status === "en_route" && (
-                  <button onClick={() => cancelDispatch(d.id)} className="text-[9px] text-red-400 hover:text-red-300 flex items-center gap-0.5">
-                    <XCircle size={10} /> отмена
-                  </button>
+                  <>
+                    <button
+                      onClick={() => void closeRoadAhead(d.id)}
+                      title="Перекрыть дорогу впереди бригады (демо перестроения маршрута)"
+                      className="text-[8px] px-1 py-0.5 rounded bg-red-500/15 border border-red-500/40 text-red-300 hover:bg-red-500/30 flex items-center gap-0.5 shrink-0"
+                    >
+                      <Ban size={9} /> перекрыть
+                    </button>
+                    <button onClick={() => cancelDispatch(d.id)} className="text-[9px] text-red-400 hover:text-red-300 flex items-center gap-0.5 shrink-0">
+                      <XCircle size={10} /> отмена
+                    </button>
+                  </>
                 )}
               </div>
             ))}

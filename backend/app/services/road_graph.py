@@ -36,19 +36,22 @@ _MIN_TURN = 0.02
 # demo speed model (m/s) by road class: avenues are faster than side streets
 _EDGE_SPEEDS = {"main_avenue": 13.9, "street": 8.33, "bridge": 8.33}
 DEFAULT_SPEED = 8.33
-# OPTIMAL mode: cost = travel_time + OPTIMAL_KM_PENALTY_SEC * distance_km
+# OPTIMAL mode: cost = travel_time + OPTIMAL_KM_PENALTY_SEC * distance_km + restriction_penalty
 OPTIMAL_KM_PENALTY_SEC = 60.0
+CLOSURE_PENALTY_SEC = 1e9
+RESTRICTION_PENALTY_SEC = 45.0
 ROUTE_MODES = ("fastest", "shortest", "optimal")
 
 
-def _edge_cost(w: float, speed: float, mode: str) -> float:
-    """Edge cost for a routing mode: time (s) or distance (m) based."""
+def _edge_cost(w: float, speed: float, mode: str, restricted: bool = False) -> float:
+    """Edge cost for a routing mode: time (s), distance (m), and penalties."""
     t = w / speed if speed > 0 else w / DEFAULT_SPEED
+    penalty = RESTRICTION_PENALTY_SEC if restricted else 0.0
     if mode == "fastest":
-        return t
+        return t + penalty
     if mode == "shortest":
-        return w
-    return t + OPTIMAL_KM_PENALTY_SEC * (w / 1000.0)
+        return w + penalty
+    return t + OPTIMAL_KM_PENALTY_SEC * (w / 1000.0) + penalty
 
 
 def _canon(a: tuple, b: tuple) -> tuple:
@@ -68,56 +71,15 @@ def _key(lng: float, lat: float) -> tuple[float, float]:
     return (round(lng / Q) * Q, round(lat / Q) * Q)
 
 
-# ---------------------------------------------------------------- geometry
-def _is_vert(L) -> bool:
-    return abs(L[-1][1] - L[0][1]) > abs(L[-1][0] - L[0][0]) * 2.0
-
-
-def _is_hor(L) -> bool:
-    return abs(L[-1][0] - L[0][0]) > abs(L[-1][1] - L[0][1]) * 2.0
-
-
-def _param_lat(L, lat):
-    """On a near-vertical line: (param, lng) at given lat, or None."""
-    for k in range(len(L) - 1):
-        (x1, y1), (x2, y2) = L[k], L[k + 1]
-        lo, hi = min(y1, y2), max(y1, y2)
-        if lo <= lat <= hi and hi - lo > 1e-9:
-            t = (lat - y1) / (y2 - y1)
-            return k + t, x1 + (x2 - x1) * t
-    return None
-
-
-def _param_lng(L, lng):
-    """On a near-horizontal line: (param, lat) at given lng, or None."""
-    for k in range(len(L) - 1):
-        (x1, y1), (x2, y2) = L[k], L[k + 1]
-        lo, hi = min(x1, x2), max(x1, x2)
-        if lo <= lng <= hi and hi - lo > 1e-9:
-            t = (lng - x1) / (x2 - x1)
-            return k + t, y1 + (y2 - y1) * t
-    return None
-
-
-def _segseg(p1, p2, p3, p4):
-    """Generic segment intersection point or None."""
-    def ccw(a, b, c):
-        v = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-        return 1 if v > 0 else (-1 if v < 0 else 0)
-    if ccw(p1, p3, p4) != ccw(p2, p3, p4) and ccw(p1, p2, p3) != ccw(p1, p2, p4):
-        d1 = (p4[0] - p3[0]) * (p1[1] - p3[1]) - (p4[1] - p3[1]) * (p1[0] - p3[0])
-        d2 = (p4[0] - p3[0]) * (p2[1] - p3[1]) - (p4[1] - p3[1]) * (p2[0] - p3[0])
-        if abs(d1 - d2) > 1e-15:
-            t = d1 / (d1 - d2)
-            if -1e-9 <= t <= 1 + 1e-9:
-                return (p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t)
-    return None
-
-
 # ---------------------------------------------------------------- graph
 @lru_cache(maxsize=1)
 def _build_graph():
     """Build the road graph. Returns (nodes, adjacency, edges).
+
+    The street data is real OSM geometry: ways already share vertices at
+    intersections, so the graph is built directly from line vertices.
+    Vertices within MERGE_M metres are merged to bridge the small gaps where
+    two ways do not share a node (dual carriageways, one-way pairs, ...).
 
     adjacency: key -> [(key, weight_m, speed_mps)]
     edges: canon(a,b) -> (weight_m, speed_mps)
@@ -136,134 +98,71 @@ def _build_graph():
             lines.append([tuple(c) for c in geom["coordinates"]])
             line_kind.append(feat["properties"]["kind"])
 
-    n = len(lines)
-    vert = [i for i in range(n) if _is_vert(lines[i])]
-    hor = [i for i in range(n) if _is_hor(lines[i])]
-    other = [i for i in range(n) if i not in set(vert) and i not in set(hor)]
+    # 1) collect keyed vertices
+    raw: dict[tuple[float, float], tuple[float, float]] = {}
+    for L in lines:
+        for pt in L:
+            raw.setdefault(_key(pt[0], pt[1]), pt)
 
-    # extras[i] = list of (param, (lng, lat))
-    extras: list[list[tuple[float, tuple[float, float]]]] = [[] for _ in range(n)]
-    seen: set[tuple] = set()
+    # 2) merge nearby nodes (spatial hash + union-find)
+    MERGE_M = 3.0
+    HASH_CELL = 1e-4  # ~8 m
+    grid: dict[tuple[int, int], list] = {}
+    for k, pt in raw.items():
+        grid.setdefault((int(pt[0] / HASH_CELL), int(pt[1] / HASH_CELL)), []).append(k)
+    parent = {k: k for k in raw}
 
-    def add_cross(i: int, pi: float, p, j: int, pj: float):
-        k1 = (i, round(p[0], 4), round(p[1], 4))
-        if k1 not in seen:
-            seen.add(k1)
-            extras[i].append((pi, p))
-        k2 = (j, round(p[0], 4), round(p[1], 4))
-        if k2 not in seen:
-            seen.add(k2)
-            extras[j].append((pj, p))
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
 
-    # 1) vertical x horizontal
-    for iv in vert:
-        V = lines[iv]
-        lng_v = sum(p[0] for p in V) / len(V)
-        vmin = min(p[1] for p in V)
-        vmax = max(p[1] for p in V)
-        for jh in hor:
-            H = lines[jh]
-            for k in range(len(H) - 1):
-                (x1, y1), (x2, y2) = H[k], H[k + 1]
-                if x2 == x1 or not (min(x1, x2) <= lng_v <= max(x1, x2)):
-                    continue
-                t = (lng_v - x1) / (x2 - x1)
-                lat_h = y1 + (y2 - y1) * t
-                if not (vmin <= lat_h <= vmax):
-                    continue
-                rv = _param_lat(V, lat_h)
-                if rv is None:
-                    continue
-                pv, lng_v2 = rv
-                add_cross(iv, pv, ((lng_v + lng_v2) / 2.0, lat_h), jh, k + t)
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
 
-    # 2) avenues (other) vs verticals / horizontals
-    for io in other:
-        A = lines[io]
-        alng_lo = min(p[0] for p in A)
-        alng_hi = max(p[0] for p in A)
-        alat_lo = min(p[1] for p in A)
-        alat_hi = max(p[1] for p in A)
-        for iv in vert:
-            V = lines[iv]
-            lng_v = sum(p[0] for p in V) / len(V)
-            if not (alng_lo <= lng_v <= alng_hi):
-                continue
-            for k in range(len(A) - 1):
-                (x1, y1), (x2, y2) = A[k], A[k + 1]
-                if x2 == x1 or not (min(x1, x2) <= lng_v <= max(x1, x2)):
-                    continue
-                t = (lng_v - x1) / (x2 - x1)
-                lat_a = y1 + (y2 - y1) * t
-                rv = _param_lat(V, lat_a)
-                if rv is None:
-                    continue
-                pv, lng_v2 = rv
-                add_cross(io, k + t, ((lng_v + lng_v2) / 2.0, lat_a), iv, pv)
-        for jh in hor:
-            H = lines[jh]
-            lat_h = sum(p[1] for p in H) / len(H)
-            if not (alat_lo <= lat_h <= alat_hi):
-                continue
-            for k in range(len(A) - 1):
-                (x1, y1), (x2, y2) = A[k], A[k + 1]
-                lo, hi = min(y1, y2), max(y1, y2)
-                if hi == lo or not (lo <= lat_h <= hi):
-                    continue
-                t = (lat_h - y1) / (y2 - y1)
-                lng_a = x1 + (x2 - x1) * t
-                rh = _param_lng(H, lng_a)
-                if rh is None:
-                    continue
-                ph, lat_h2 = rh
-                add_cross(io, k + t, (lng_a, (lat_h + lat_h2) / 2.0), jh, ph)
+    for k, pt in raw.items():
+        lng, lat = pt
+        cx, cy = int(lng / HASH_CELL), int(lat / HASH_CELL)
+        for gx in (cx - 1, cx, cx + 1):
+            for gy in (cy - 1, cy, cy + 1):
+                for k2 in grid.get((gx, gy), ()):
+                    if k2 <= k:
+                        continue
+                    p2 = raw[k2]
+                    d = math.hypot(
+                        (lng - p2[0]) * 111320.0 * math.cos(math.radians(lat)),
+                        (lat - p2[1]) * 111320.0,
+                    )
+                    if d <= MERGE_M:
+                        union(k, k2)
 
-    # 3) avenue x avenue (generic)
-    for a in range(len(other)):
-        for b in range(a + 1, len(other)):
-            A, B = lines[other[a]], lines[other[b]]
-            for ka in range(len(A) - 1):
-                for kb in range(len(B) - 1):
-                    p = _segseg(A[ka], A[ka + 1], B[kb], B[kb + 1])
-                    if p:
-                        def _t(pt, s1, s2):
-                            dx, dy = s2[0] - s1[0], s2[1] - s1[1]
-                            L2 = dx * dx + dy * dy
-                            if L2 == 0:
-                                return 0.0
-                            return max(0.0, min(1.0, ((pt[0] - s1[0]) * dx + (pt[1] - s1[1]) * dy) / L2))
-                        add_cross(other[a], ka + _t(p, A[ka], A[ka + 1]), p, other[b], kb + _t(p, B[kb], B[kb + 1]))
-
-    # 4) build nodes/edges from the split lines
+    # 3) build nodes/edges from the line vertices
     nodes: set[tuple[float, float]] = set()
     edges: dict[tuple[tuple, tuple], tuple[float, float]] = {}
-    for i, L in enumerate(lines):
-        pts = [(0.0, L[0])] + list(extras[i]) + [(float(len(L) - 1), L[-1])]
-        pts.sort(key=lambda x: x[0])
-        dedup: list[tuple[float, float]] = []
-        for _p, q in pts:
-            if not dedup or abs(dedup[-1][0] - q[0]) > 5e-6 or abs(dedup[-1][1] - q[1]) > 5e-6:
-                dedup.append(q)
-        speed = _EDGE_SPEEDS.get(line_kind[i], DEFAULT_SPEED)
-        for (x1, y1), (x2, y2) in zip(dedup, dedup[1:]):
-            a, b = _key(x1, y1), _key(x2, y2)
-            if a == b:
-                continue
-            nodes.add(a)
-            nodes.add(b)
-            w = _hav(y1, x1, y2, x2)
-            ek = (a, b) if a <= b else (b, a)
-            if ek not in edges or w < edges[ek][0]:
-                edges[ek] = (w, speed)
+    for L, kind in zip(lines, line_kind):
+        speed = _EDGE_SPEEDS.get(kind, DEFAULT_SPEED)
+        prev_k, prev_p = None, None
+        for pt in L:
+            k = find(_key(pt[0], pt[1]))
+            nodes.add(k)
+            if prev_k is not None and k != prev_k:
+                w = _hav(prev_p[1], prev_p[0], pt[1], pt[0])
+                if w > 1.0:  # skip degenerate slivers
+                    ek = (prev_k, k) if prev_k <= k else (k, prev_k)
+                    if ek not in edges or w < edges[ek][0]:
+                        edges[ek] = (w, speed)
+            prev_k, prev_p = k, pt
 
     adjacency: dict[tuple, list[tuple[tuple, float, float]]] = {nn: [] for nn in nodes}
     for (a, b), (w, s) in edges.items():
         adjacency[a].append((b, w, s))
         adjacency[b].append((a, w, s))
 
-    logger.info("road graph: %d nodes, %d edges (lines=%d)", len(nodes), len(edges), n)
+    logger.info("road graph: %d nodes, %d edges (lines=%d)", len(nodes), len(edges), len(lines))
     return nodes, adjacency, edges
-
 
 def _graph():
     """Back-compat accessor: (nodes, adjacency)."""
@@ -486,10 +385,12 @@ def route_options(
         chosen.append((f"alternative_{alt + 1}", keys, t, _path_dist_m(keys)))
     out: list[dict] = []
     rec_label_mode = chosen[rec_idx][0]
+    has_closures = len(blocked) > 0
     for i, (mode, keys, t, dm) in enumerate(chosen):
         pts = _simplify(_pts_from(s, e, keys))
         if len(pts) < 2:
             continue
+        cost_val = t if mode == "fastest" else (dm if mode == "shortest" else t + OPTIMAL_KM_PENALTY_SEC * (dm / 1000.0))
         out.append(
             {
                 "label": chr(ord("A") + i),
@@ -497,6 +398,10 @@ def route_options(
                 "points": [[round(lat, 6), round(lng, 6)] for lat, lng in pts],
                 "distance_m": round(dm, 1),
                 "time_sec": round(t, 1),
+                "eta_real_sec": round(t, 1),
+                "cost": round(cost_val, 1),
+                "has_restrictions": has_closures,
+                "routing_provider": "road_network_blocked" if has_closures else "road_network_demo",
                 "recommended": mode == rec_label_mode,
             }
         )

@@ -3,64 +3,64 @@
     "id": 1,
     "name": "ПСЧ-1 «Ошакит»",
     "type": "fire",
-    "lat": 44.8055,
-    "lng": 65.745,
-    "speed_kmh": 45
+    "speed_kmh": 45,
+    "lat": 44.81992,
+    "lng": 65.518109
   },
   {
     "id": 2,
     "name": "ПСЧ-2 «Басқошта»",
     "type": "fire",
-    "lat": 44.8235,
-    "lng": 65.842,
-    "speed_kmh": 45
+    "speed_kmh": 45,
+    "lat": 44.851591,
+    "lng": 65.526121
   },
   {
     "id": 3,
     "name": "СМП «А»",
     "type": "ambulance",
-    "lat": 44.8085,
-    "lng": 65.783,
-    "speed_kmh": 50
+    "speed_kmh": 50,
+    "lat": 44.831729,
+    "lng": 65.508888
   },
   {
     "id": 4,
     "name": "СМП «Б»",
     "type": "ambulance",
-    "lat": 44.7825,
-    "lng": 65.795,
-    "speed_kmh": 50
+    "speed_kmh": 50,
+    "lat": 44.852887,
+    "lng": 65.465091
   },
   {
     "id": 5,
     "name": "СМП «В»",
     "type": "ambulance",
-    "lat": 44.8062,
-    "lng": 65.852,
-    "speed_kmh": 50
+    "speed_kmh": 50,
+    "lat": 44.840001,
+    "lng": 65.502886
   },
   {
     "id": 6,
     "name": "Патруль П-1",
     "type": "police",
-    "lat": 44.8185,
-    "lng": 65.748,
-    "speed_kmh": 60
+    "speed_kmh": 60,
+    "lat": 44.84224,
+    "lng": 65.507954
   },
   {
     "id": 7,
     "name": "Патруль П-2",
     "type": "police",
-    "lat": 44.7875,
-    "lng": 65.825,
-    "speed_kmh": 60
+    "speed_kmh": 60,
+    "lat": 44.823363,
+    "lng": 65.523889
   },
   {
     "id": 8,
     "name": "СПС «Құтқару»",
     "type": "rescue",
-    "lat": 44.8335,
-    "lng": 65.781,
-    "speed_kmh": 40
+    "speed_kmh": 40,
+    "lat": 44.824565,
+    "lng": 65.497065
   }
 ]

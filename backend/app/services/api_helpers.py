@@ -18,6 +18,10 @@ def _parse_json(s: str | None, default):
 
 def call_to_out(db: Session, call: Call) -> dict:
     analysis = _parse_json(call.analysis, None)
+    dialogue = []
+    if call.caller and call.caller.dialogue_state:
+        st = _parse_json(call.caller.dialogue_state, {})
+        dialogue = st.get("dialogue", []) if isinstance(st, dict) else []
     return {
         "id": call.id,
         "text": call.text,
@@ -28,6 +32,7 @@ def call_to_out(db: Session, call: Call) -> dict:
         "caller_name": call.caller.display_name if call.caller else None,
         "caller_language": call.caller.language if call.caller else call.language,
         "analysis": analysis,
+        "dialogue": dialogue,
         "created_at": call.created_at.isoformat() if call.created_at else None,
     }
 
@@ -55,7 +60,10 @@ def dispatch_to_out(d: Dispatch) -> dict:
         "status": d.status,
         "estimated_sec": d.estimated_sec,
         "distance_m": d.distance_m,
+        "traveled_m": round(d.traveled_m or 0.0, 1),
         "route_method": d.route_method,
+        "route_mode": getattr(d, "route_mode", "optimal") or "optimal",
+        "route_id": getattr(d, "route_id", None),
         "route_points": _parse_json(d.route_points, []),
         "created_at": d.created_at.isoformat() if d.created_at else None,
         "completed_at": d.completed_at.isoformat() if d.completed_at else None,

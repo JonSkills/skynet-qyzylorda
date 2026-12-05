@@ -117,7 +117,8 @@ async def reply_to_caller(call_id: int, body: ReplyRequest, db: Session = Depend
     result = answer_question(caller, body.question, call.text)
     call.status = "in_progress"
     db.commit()
-    await emit("call_reply", {"call_id": call_id, **result})
+    db.refresh(call)
+    await emit("call_reply", {"call_id": call_id, "call": call_to_out(db, call), **result})
     return result
 
 

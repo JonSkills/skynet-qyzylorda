@@ -25,6 +25,7 @@ class CallOut(BaseModel):
     caller_name: str | None = None
     caller_language: str | None = None
     analysis: dict | None = None
+    dialogue: list[dict] = []
     created_at: datetime
 
 

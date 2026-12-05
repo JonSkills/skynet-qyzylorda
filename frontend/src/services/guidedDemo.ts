@@ -1,13 +1,9 @@
 // SKYNET QYZYLORDA — GUIDED DEMO orchestrator.
 //
 // One-button reproducible demo (60–90 s at x4):
-//   fire scenario -> incoming call -> AI analysis -> incident ->
-//   smart dispatch (fire + ambulance) -> road-network routes -> movement ->
-//   DEMO road closure -> automatic route recalculation -> arrival -> result.
-//
-// The orchestrator drives the public REST API and reacts to WebSocket events.
-// STOP cancels the run (token) and pauses the simulation; RESTART wipes demo
-// state and starts over.
+//   1. Incoming Call -> 2. AI Analysis -> 3. Dispatch Recommendation ->
+//   4. Smart Routing -> 5. Unit Movement -> 6. Road Closure ->
+//   7. Dynamic Recalculation -> 8. Arrival -> 9. Mission Completed.
 
 import { api } from "./api";
 import { onWsEvent } from "./guidedEvents";
@@ -21,13 +17,14 @@ import {
   setGuided,
 } from "../store";
 
-const TOTAL_STEPS = 10;
+const TOTAL_STEPS = 9;
 const SCENARIO_ID = "fire_residential";
 
 let runToken = 0;
 let unsub: (() => void) | null = null;
 let progressTracker = new Map<number, number>(); // dispatch_id -> progress 0..1
 let recalcSeen = false;
+let isPaused = false;
 
 interface Ctx {
   callId: number | null;
@@ -48,45 +45,55 @@ function step(n: number, caption: string, token: number) {
 
 function fail(token: number, msg: string) {
   if (!alive(token)) return;
+  isPaused = false;
   setGuided({ status: "error", error: msg, caption: `Ошибка: ${msg}` });
   pushToast("critical", `Guided demo: ${msg}`);
 }
 
 function waitFor(pred: () => boolean, ms: number, token: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const t0 = Date.now();
+    let elapsed = 0;
+    let lastTs = Date.now();
     const iv = window.setInterval(() => {
+      const now = Date.now();
+      const dt = now - lastTs;
+      lastTs = now;
       if (!alive(token)) {
         window.clearInterval(iv);
         resolve(false);
         return;
       }
+      if (isPaused) return; // pause timeout clock while demo is paused
+      elapsed += dt;
       if (pred()) {
         window.clearInterval(iv);
         resolve(true);
         return;
       }
-      if (Date.now() - t0 > ms) {
+      if (elapsed > ms) {
         window.clearInterval(iv);
         resolve(false);
       }
-    }, 400);
+    }, 350);
   });
+}
+
+async function waitWhilePaused(token: number): Promise<boolean> {
+  if (!isPaused) return alive(token);
+  return waitFor(() => !isPaused, 600000, token);
 }
 
 async function run(token: number) {
   const ctx: Ctx = { callId: null, incidentId: null, fireDispatchId: null, fireUnitName: "" };
   try {
-    // 1 — reset + scenario start
-    if (!step(1, "Загрузка демо-сценария «Пожар в жилом доме»…", token)) return;
-    clearMission(); // укрываем модалку результата предыдущего запуска
+    // STEP 1 — Incoming Call
+    if (!step(1, "STEP 1 · Входящее обращение: запуск сценария «Пожар в жилом доме»…", token)) return;
+    clearMission();
     await api.demo.reset();
     if (!alive(token)) return;
     await api.scenarios.start(SCENARIO_ID);
     if (!alive(token)) return;
 
-    // 2 — wait for the incoming call
-    if (!step(2, "Ожидаем входящее обращение…", token)) return;
     const gotCall = await waitFor(
       () => getState().calls.some((c) => c.scenario_id === SCENARIO_ID && c.status === "new"),
       30000,
@@ -97,9 +104,10 @@ async function run(token: number) {
     const call = getState().calls.find((c) => c.scenario_id === SCENARIO_ID && c.status === "new")!;
     ctx.callId = call.id;
     selectCall(call.id);
+    if (!(await waitWhilePaused(token))) return;
 
-    // 3 — AI analysis
-    if (!step(3, "AI анализирует обращение…", token)) return;
+    // STEP 2 — AI Analysis
+    if (!step(2, "STEP 2 · AI Analysis: определение категории, приоритета и требуемых служб…", token)) return;
     await api.calls.analyze(call.id, {});
     const gotAnalysis = await waitFor(
       () => Boolean(getState().calls.find((c) => c.id === call.id)?.analysis),
@@ -109,18 +117,27 @@ async function run(token: number) {
     if (!alive(token)) return;
     if (!gotAnalysis) throw new Error("AI-анализ не завершён");
     const analysis = getState().calls.find((c) => c.id === call.id)?.analysis;
-    if (!step(4, `AI: ${analysis?.category ?? "—"} / ${analysis?.priority ?? "—"}, службы: ${(analysis?.required_services ?? []).join(", ")}. Создаём происшествие…`, token)) return;
+    if (
+      !step(
+        2,
+        `STEP 2 · AI: ${analysis?.category ?? "—"} / ${analysis?.priority ?? "—"} · службы: ${(analysis?.required_services ?? []).join(", ")}`,
+        token
+      )
+    )
+      return;
+    if (!(await waitWhilePaused(token))) return;
 
-    // 4 — create incident at the scenario point
+    // Create incident
     const inc = await api.incidents.create({ call_id: call.id });
     if (!alive(token)) return;
     ctx.incidentId = inc.id;
     selectIncident(inc.id);
     await waitFor(() => getState().incidents.some((i) => i.id === inc.id), 10000, token);
-    if (!alive(token)) return;
+    if (!alive(token) || !(await waitWhilePaused(token))) return;
 
-    // 5 — recommend units (road-network ETAs)
-    if (!step(5, "Подбор подразделений: расчёт дорожных маршрутов и ETA…", token)) return;
+    // STEP 3 — Dispatch Recommendation
+    if (!step(3, "STEP 3 · Dispatch Recommendation: подбор ближайших свободных подразделений по дорожному ETA…", token))
+      return;
     const recs = await api.incidents.recommend(inc.id);
     if (!alive(token)) return;
     const fireRec = recs.recommendations.find((r) => r.service === "fire");
@@ -128,16 +145,22 @@ async function run(token: number) {
     if (!fireRec) throw new Error("нет доступной пожарной бригады");
     ctx.fireUnitName = fireRec.unit_name;
     const names = [fireRec.unit_name, ambRec?.unit_name].filter(Boolean).join(" + ");
-    if (!step(6, `Назначаем: ${names} (по минимальному ETA по дорогам)`, token)) return;
+    if (!step(3, `STEP 3 · Рекомендация: ${names}`, token)) return;
+    if (!(await waitWhilePaused(token))) return;
 
-    // 6 — dispatch
-    const dsp = await api.incidents.dispatch(inc.id, [fireRec.unit_id, ambRec?.unit_id].filter((x): x is number => Boolean(x)));
+    // STEP 4 — Smart Routing & Dispatch
+    if (!step(4, "STEP 4 · Smart Routing: построение оптимального маршрута по дорожной сети…", token)) return;
+    const dsp = await api.incidents.dispatch(
+      inc.id,
+      [fireRec.unit_id, ambRec?.unit_id].filter((x): x is number => Boolean(x)),
+      "optimal"
+    );
     if (!alive(token)) return;
     const fireDsp = dsp.dispatched.find((d) => d.unit_id === fireRec.unit_id);
     ctx.fireDispatchId = fireDsp?.dispatch_id ?? null;
 
-    // 7 — start simulation x4, wait for road route
-    if (!step(7, "Симуляция ×4 — подразделения движутся по дорожному маршруту…", token)) return;
+    // STEP 5 — Unit Movement
+    if (!step(5, "STEP 5 · Unit Movement (×4): подразделения движутся по дорожной геометрии…", token)) return;
     await api.sim.speed(4);
     await api.sim.resume();
     if (!alive(token)) return;
@@ -152,8 +175,7 @@ async function run(token: number) {
     if (!alive(token)) return;
     if (!enRoute) throw new Error("маршрут не построен");
 
-    // 8 — DEMO closure when the fire unit is ~30% of the way (or the scenario event fires first)
-    if (!step(8, "Ожидаем ~30% пути… затем демо-перекрытие дороги", token)) return;
+    // STEP 6 — Road Closure (~30% progress)
     const reachedOrRecalc = await waitFor(
       () => (ctx.fireDispatchId != null && (progressTracker.get(ctx.fireDispatchId) ?? 0) >= 0.3) || recalcSeen,
       150000,
@@ -161,19 +183,17 @@ async function run(token: number) {
     );
     if (!alive(token)) return;
     if (!reachedOrRecalc) throw new Error("подразделение не движется");
+
+    if (!step(6, "STEP 6 · Road Closure (DEMO): обнаружено перекрытие на маршруте!", token)) return;
     if (!recalcSeen && ctx.fireDispatchId != null) {
-      // Race guard: the scenario's own road_block event may have created the
-      // closure within the last ~1 s (loop snapshots are 1 Hz) — re-check fresh.
       let fresh: SimState | null = null;
       try {
         fresh = await api.sim.state();
       } catch {
-        /* ignore — fall back to the loop snapshot */
+        /* ignore */
       }
-      if (fresh?.closures?.length) {
+      if ((fresh?.closures ?? 0) > 0) {
         recalcSeen = true;
-      } else if (!step(8, "ПЕРЕКРЫТИЕ ДОРОГИ (DEMO) — SKYNET перестраивает маршрут…", token)) {
-        return;
       } else {
         await api.sim.closeRoad({
           dispatch_id: ctx.fireDispatchId,
@@ -181,19 +201,29 @@ async function run(token: number) {
         });
       }
     }
+
+    // STEP 7 — Dynamic Recalculation
     const gotRecalc = await waitFor(() => recalcSeen, 60000, token);
     if (!alive(token)) return;
     if (!gotRecalc) throw new Error("маршрут не пересчитан");
     const recalcEv = getState().events.find((e) => e.type === "route_recalculated");
-    if (!step(9, `ROUTE RECALCULATED — маршрут перестроен через обход. ${recalcEv?.message ?? ""}`, token)) return;
+    if (
+      !step(
+        7,
+        `STEP 7 · ROUTE RECALCULATED: построен объездной маршрут. ${recalcEv?.message ?? ""}`,
+        token
+      )
+    )
+      return;
+    if (!(await waitWhilePaused(token))) return;
 
-    // 9 — wait for all units on scene
-    if (!step(9, "Ожидаем прибытия подразделений…", token)) return;
+    // STEP 8 — Arrival
+    if (!step(8, "STEP 8 · Arrival: подразделения следуют по обновлённому маршруту на место…", token)) return;
     const arrived = await waitFor(
       () => {
         const i = getState().incidents.find((x) => x.id === inc.id);
-        const dsp = i?.dispatches ?? [];
-        return dsp.length > 0 && dsp.every((d) => d.status === "on_scene" || d.status === "completed" || d.status === "returned");
+        const list = i?.dispatches ?? [];
+        return list.length > 0 && list.every((d) => d.status === "on_scene" || d.status === "completed" || d.status === "returned");
       },
       300000,
       token
@@ -201,15 +231,15 @@ async function run(token: number) {
     if (!alive(token)) return;
     if (!arrived) throw new Error("подразделения не прибыли (таймаут)");
 
-    // 10 — resolve & show the mission result
-    if (!step(10, "Завершаем происшествие и формируем результат миссии…", token)) return;
+    // STEP 9 — Mission Completed
+    if (!step(9, "STEP 9 · Mission Completed: завершение инцидента и формирование отчёта…", token)) return;
     const resolved = await api.incidents.resolve(inc.id);
     if (!alive(token)) return;
     const score = resolved.mission_result?.score ?? "—";
     setGuided({
       status: "done",
       step: TOTAL_STEPS,
-      caption: `Готово. Итог миссии: ${score}/100. AI-анализ → диспетчеризация → дорожные маршруты → перекрытие → перестроение → прибытие.`,
+      caption: `STEP 9 · Итог миссии: ${score}/100. Перестроение маршрута зафиксировано, все службы прибыли.`,
     });
   } catch (e) {
     fail(token, e instanceof Error ? e.message : String(e));
@@ -219,6 +249,7 @@ async function run(token: number) {
 export function startGuidedDemo() {
   runToken += 1;
   const token = runToken;
+  isPaused = false;
   recalcSeen = false;
   progressTracker = new Map();
   unsub?.();
@@ -234,12 +265,35 @@ export function startGuidedDemo() {
   void run(token);
 }
 
+export function pauseGuidedDemo() {
+  isPaused = true;
+  void api.sim.pause().catch(() => undefined);
+  setGuided({ status: "paused", caption: `${getState().guided.caption} (Пауза)` });
+}
+
+export function resumeGuidedDemo() {
+  isPaused = false;
+  void api.sim.resume().catch(() => undefined);
+  setGuided({ status: "running", caption: getState().guided.caption.replace(/ \(Пауза\)$/, "") });
+}
+
 export function stopGuidedDemo() {
   runToken += 1;
+  isPaused = false;
   unsub?.();
   unsub = null;
   void api.sim.stop().catch(() => undefined);
   setGuided({ status: "stopped", caption: "Демонстрация остановлена", error: null });
+}
+
+export function resetGuidedDemo() {
+  runToken += 1;
+  isPaused = false;
+  unsub?.();
+  unsub = null;
+  clearMission();
+  void api.demo.reset().catch(() => undefined);
+  setGuided({ active: true, status: "stopped", step: 0, totalSteps: TOTAL_STEPS, caption: "Демо сброшено — нажмите Запустить", error: null });
 }
 
 export function restartGuidedDemo() {

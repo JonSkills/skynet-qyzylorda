@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.config import cors_origin_list, settings  # noqa: E402
 from app.database import init_db  # noqa: E402
 from app.ws import emit, manager  # noqa: E402
-from app.api import analytics, calls, demo, incidents, map as map_api, scenarios, shift, simulation, units  # noqa: E402
+from app.api import analytics, calls, demo, incidents, map as map_api, routes, scenarios, shift, simulation, units  # noqa: E402
 from app.services.api_helpers import call_to_out, incident_to_out, unit_to_out  # noqa: E402
 from app.services.simulation_engine import sim  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
@@ -54,6 +54,7 @@ app.add_middleware(
 
 app.include_router(calls.router)
 app.include_router(incidents.router)
+app.include_router(routes.router)
 app.include_router(units.router)
 app.include_router(map_api.router)
 app.include_router(analytics.router)

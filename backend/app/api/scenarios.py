@@ -22,7 +22,7 @@ def list_scenarios(db: Session = Depends(get_db)):
 @router.post("/{scenario_id}/start", response_model=ScenarioStartOut)
 async def start_scenario(scenario_id: str, db: Session = Depends(get_db)):
     """Start a prepared scenario: calls appear (scripted), dynamic events scheduled."""
-    result = scenario_engine.start_scenario(db, scenario_id)
+    result = await scenario_engine.start_scenario(db, scenario_id)
     # Auto-start the simulation clock so scheduled calls/dynamic events fire.
     if sim.state != "running":
         sim.start()

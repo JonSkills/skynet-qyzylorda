@@ -1,5 +1,6 @@
-import { Crosshair, MapPin, Radio } from "lucide-react";
-import { selectIncident, selectCall, setPickMode, useApp } from "../store";
+import { useState } from "react";
+import { Crosshair, Filter, MapPin, Radio } from "lucide-react";
+import { selectIncident, setPickMode, useApp } from "../store";
 import { api } from "../services/api";
 import { pushToast } from "../store";
 import { CATEGORY_META, PRIORITY_META, STATUS_META } from "../types";
@@ -9,7 +10,9 @@ function fmtTime(iso: string | null) {
 }
 
 export default function IncidentList() {
-  const { incidents, selectedIncidentId, selectedCallId, calls, pickedPoint, reports } = useApp();
+  const { incidents, selectedIncidentId, selectedCallId, calls, pickedPoint } = useApp();
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "resolved">("all");
+  const [prioFilter, setPrioFilter] = useState<string>("all");
 
   async function createFromCall(callId: number) {
     try {
@@ -27,6 +30,12 @@ export default function IncidentList() {
   }
 
   const selectedCall = calls.find((c) => c.id === selectedCallId);
+  const filteredIncidents = incidents.filter((inc) => {
+    if (statusFilter === "active" && inc.status === "resolved") return false;
+    if (statusFilter === "resolved" && inc.status !== "resolved") return false;
+    if (prioFilter !== "all" && inc.priority !== prioFilter) return false;
+    return true;
+  });
 
   return (
     <div className="bg-cc-panel border border-cc-border rounded flex flex-col min-h-0 flex-1">
@@ -43,7 +52,7 @@ export default function IncidentList() {
             className="flex items-center gap-1 px-2 py-1 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-semibold hover:bg-amber-500/25"
             title={pickedPoint ? "Создать с выбранной точкой" : "Без точки: используется сценарная (если есть)"}
           >
-            <MapPin size={11} /> Создать инцидент
+            <MapPin size={11} /> Создать
           </button>
         )}
         {selectedCall && selectedCall.incident_id == null && (
@@ -51,13 +60,40 @@ export default function IncidentList() {
             onClick={() => setPickMode(true)}
             className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-[10px] font-semibold hover:bg-cyan-500/25"
           >
-            <Crosshair size={11} /> Точка на карте
+            <Crosshair size={11} /> Точка
           </button>
         )}
       </div>
+      <div className="flex items-center gap-1 px-2.5 py-1 border-b border-cc-border/60 bg-cc-panel2/60">
+        <Filter size={10} className="text-slate-500 shrink-0" />
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as "all" | "active" | "resolved")}
+          className="flex-1 bg-cc-bg border border-cc-border rounded px-1.5 py-0.5 text-[9px] text-slate-300"
+        >
+          <option value="all">Статус: все</option>
+          <option value="active">Активные</option>
+          <option value="resolved">Закрытые</option>
+        </select>
+        <select
+          value={prioFilter}
+          onChange={(e) => setPrioFilter(e.target.value)}
+          className="flex-1 bg-cc-bg border border-cc-border rounded px-1.5 py-0.5 text-[9px] text-slate-300"
+        >
+          <option value="all">Приоритет: все</option>
+          <option value="critical">CRITICAL</option>
+          <option value="high">HIGH</option>
+          <option value="medium">MEDIUM</option>
+          <option value="low">LOW</option>
+        </select>
+      </div>
       <div className="flex-1 overflow-y-auto min-h-0">
-        {incidents.length === 0 && <div className="p-4 text-center text-[11px] text-slate-600">Пока нет происшествий.</div>}
-        {incidents.map((inc) => {
+        {filteredIncidents.length === 0 && (
+          <div className="p-4 text-center text-[11px] text-slate-600">
+            {incidents.length === 0 ? "Пока нет происшествий." : "Нет происшествий по выбранному фильтру."}
+          </div>
+        )}
+        {filteredIncidents.map((inc) => {
           const selected = inc.id === selectedIncidentId;
           const active = inc.status !== "resolved";
           return (
@@ -90,30 +126,6 @@ export default function IncidentList() {
           );
         })}
       </div>
-
-      {reports.length > 0 && (
-        <div className="border-t border-cc-border">
-          <div className="flex items-center gap-2 px-3 py-1" style={{ background: "linear-gradient(90deg, rgba(127,29,29,0.55) 0%, transparent 80%)" }}>
-            <span className="text-[10px] font-bold tracking-wider text-red-200">ОТЧЁТЫ</span>
-            <span className="text-[9px] font-mono text-red-200/60">решено: {reports.length}</span>
-            <span className="flex-1" />
-            <span className="text-[9px] text-red-200/50">награда за смену</span>
-          </div>
-          <div className="max-h-28 overflow-y-auto">
-            {reports.map((r) => (
-              <div key={r.id} className="flex items-center gap-2 px-3 py-1 border-t border-cc-border/30 text-[10px]">
-                <span>{CATEGORY_META[r.category as keyof typeof CATEGORY_META]?.icon ?? "•"}</span>
-                <span className="text-slate-300 flex-1 truncate">
-                  #{r.id} {r.location_text ?? r.category}
-                  {r.services_missing.length > 0 && <span className="text-amber-400"> · недо: {r.services_missing.join(", ")}</span>}
-                </span>
-                <span className="text-[9px] font-mono text-emerald-400 shrink-0">РЕШЕНО</span>
-                <span className="text-[9px] font-mono font-bold text-amber-400 shrink-0">+{r.rep_reward}⭐ ${r.payment.toLocaleString("ru-RU")}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

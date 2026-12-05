@@ -11,15 +11,16 @@ import CallerDialog from "../components/CallerDialog";
 import AIAnalysis from "../components/AIAnalysis";
 import DispatchPanel from "../components/DispatchPanel";
 import UnitList from "../components/UnitList";
-import ShiftSummary from "../components/ShiftSummary";
 import EventTimeline from "../components/EventTimeline";
 import SimulationControls from "../components/SimulationControls";
 import MissionResultModal from "../components/MissionResultModal";
+import ShiftSummaryModal from "../components/ShiftSummaryModal";
+import AnalyticsModal from "../components/AnalyticsModal";
 import ToastStack from "../components/ToastStack";
 import Tutorial from "../components/Tutorial";
 import HelpModal from "../components/HelpModal";
 import { startGuidedDemo } from "../services/guidedDemo";
-import { bootstrap, clearMission, getState, hasSeenTutorial, setBottomOpen, setLeftOpen, setRightOpen, setTutorialOpen, useApp } from "../store";
+import { bootstrap, clearMission, getState, hasSeenTutorial, setBottomOpen, setLeftOpen, setMobileTab, setRightOpen, setTutorialOpen, useApp } from "../store";
 
 type Tab = "calls" | "incidents" | "dispatch" | "units" | "events";
 
@@ -32,10 +33,9 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 export default function Dashboard() {
-  const { leftOpen, rightOpen, bottomOpen, guided } = useApp();
+  const { leftOpen, rightOpen, bottomOpen, guided, mobileTab: tab } = useApp();
   const [searchParams] = useSearchParams();
   const [wide, setWide] = useState(() => window.matchMedia("(min-width: 1024px)").matches);
-  const [tab, setTab] = useState<Tab>("calls");
   const [showOnboard, setShowOnboard] = useState(() => !hasSeenTutorial());
 
   useEffect(() => {
@@ -88,9 +88,9 @@ export default function Dashboard() {
       )}
 
       {/* main area */}
-      <div className={`flex-1 min-h-0 p-2 gap-2 ${wide ? "flex-row" : "flex-col"}`}>
+      <div className={`flex flex-1 min-h-0 p-2 gap-2 ${wide ? "flex-row" : "flex-col"}`}>
         {wide && leftOpen && (
-          <aside className="w-[280px] min-[1700px]:w-[330px] min-[2300px]:w-[380px] shrink-0 min-h-0 overflow-y-auto flex flex-col gap-2 pr-0.5">
+          <aside className="w-[260px] xl:w-[295px] 2xl:w-[340px] shrink-0 min-h-0 overflow-hidden flex flex-col gap-2">
             <IncomingCalls />
             <IncidentList />
           </aside>
@@ -101,12 +101,11 @@ export default function Dashboard() {
         </div>
 
         {wide && rightOpen && (
-          <aside className="w-[340px] min-[1700px]:w-[400px] min-[2300px]:w-[460px] shrink-0 min-h-0 overflow-y-auto flex flex-col gap-2 pr-0.5">
+          <aside className="w-[310px] xl:w-[360px] 2xl:w-[410px] shrink-0 min-h-0 overflow-y-auto flex flex-col gap-2 pr-0.5">
             <CallerDialog />
             <AIAnalysis />
             <DispatchPanel />
             <UnitList />
-            <ShiftSummary />
           </aside>
         )}
 
@@ -116,7 +115,7 @@ export default function Dashboard() {
               {TABS.map((t) => (
                 <button
                   key={t.id}
-                  onClick={() => setTab(t.id)}
+                  onClick={() => setMobileTab(t.id)}
                   className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-semibold border-b-2 ${
                     tab === t.id ? "bg-cc-panel text-cyan-300 border-cyan-400" : "bg-cc-panel2/50 text-slate-500 border-transparent hover:text-slate-300"
                   }`}
@@ -136,12 +135,7 @@ export default function Dashboard() {
                   <DispatchPanel />
                 </div>
               )}
-              {tab === "units" && (
-                <div className="flex flex-col gap-1.5">
-                  <UnitList />
-                  <ShiftSummary />
-                </div>
-              )}
+              {tab === "units" && <UnitList />}
               {tab === "events" && <EventTimeline />}
             </div>
           </div>
@@ -150,7 +144,7 @@ export default function Dashboard() {
 
       {/* bottom: timeline + simulation controls */}
       {wide && bottomOpen && (
-        <div className="flex gap-2 px-2 pb-2 h-[150px] shrink-0 min-h-0">
+        <div className="flex gap-2 px-2 pb-2 h-[168px] shrink-0 min-h-0">
           <EventTimeline />
           <SimulationControls />
         </div>
@@ -163,6 +157,8 @@ export default function Dashboard() {
 
       <ToastStack />
       <MissionResultModal />
+      <ShiftSummaryModal />
+      <AnalyticsModal />
       <Tutorial />
       <HelpModal />
     </div>

@@ -52,3 +52,5 @@ class AnalyticsSummary(BaseModel):
     repeat_calls: int
     open_calls: int
     total_calls: int
+    route_recalculations: int = 0
+    completed_scenarios: int = 0

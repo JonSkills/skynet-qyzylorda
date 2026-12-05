@@ -32,7 +32,7 @@ export default function AIAnalysis() {
   const engine = a?.engine ?? incInfo!.engine;
 
   return (
-    <div data-tut="ai" className="bg-cc-panel border border-cc-border rounded px-3 py-2 max-h-[40%] overflow-y-auto">
+    <div data-tut="ai" className="bg-cc-panel border border-cc-border rounded px-3 py-2 shrink-0">
       <div className="flex items-center gap-2 mb-1.5">
         <BrainCircuit size={14} className="text-purple-400" />
         <span className="text-[11px] font-bold tracking-wider text-slate-200">AI ANALYSIS</span>

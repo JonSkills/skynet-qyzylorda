@@ -68,11 +68,11 @@ export const api = {
         "GET",
         `/api/incidents/${id}/recommend`
       ),
-    dispatch: (id: number, unit_ids: number[]) =>
-      http<{ dispatched: { dispatch_id: number; unit_id: number; eta_sec: number; distance_m: number; route_method: string }[] }>(
+    dispatch: (id: number, unit_ids: number[], mode: "fastest" | "shortest" | "optimal" = "optimal") =>
+      http<{ dispatched: { dispatch_id: number; unit_id: number; eta_sec: number; distance_m: number; route_method: string; route_mode?: string }[] }>(
         "POST",
         `/api/incidents/${id}/dispatch`,
-        { unit_ids }
+        { unit_ids, mode }
       ),
     cancelDispatch: (incidentId: number, dispatchId: number) =>
       http<{ ok: boolean; unit: string }>("POST", `/api/incidents/${incidentId}/dispatch/${dispatchId}/cancel`),
@@ -93,6 +93,16 @@ export const api = {
         `/api/incidents/dispatches/${dispatchId}/select-route`,
         { points, mode }
       ),
+  },
+
+  routes: {
+    list: () => http<any[]>("GET", "/api/routes"),
+    calculate: (body: { start_lat: number; start_lng: number; end_lat: number; end_lng: number; mode?: string }) =>
+      http<any>("POST", "/api/routes/calculate", body),
+    compare: (body: { start_lat: number; start_lng: number; end_lat: number; end_lng: number }) =>
+      http<{ options: any[]; closures_active: number }>("POST", "/api/routes/compare", body),
+    recalculate: (dispatch_id: number, mode: "fastest" | "shortest" | "optimal" = "fastest") =>
+      http<RouteRecalc>("POST", "/api/routes/recalculate", { dispatch_id, mode }),
   },
 
   units: {

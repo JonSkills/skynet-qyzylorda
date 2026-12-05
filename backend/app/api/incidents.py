@@ -8,9 +8,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Call, Dispatch, Incident, IncidentEvent, Unit
-from ..schemas.incident import DispatchRequest, IncidentCreate, IncidentOut
-from ..services import ai_engine, dispatch_engine, road_graph
+from ..models import Call, Dispatch, Incident, IncidentEvent, Route, Unit
+from ..schemas.ai import AIAnalysis
+from ..schemas.incident import DispatchRequest, IncidentAnalyzeRequest, IncidentCreate, IncidentOut
+from ..services import ai_engine, dispatch_engine, gis_engine, road_graph
 from ..services.api_helpers import incident_to_out
 from ..services.gis_engine import routing_status
 from ..services.scenario_engine import scenario_point_for
@@ -94,6 +95,12 @@ def _set_status(db: Session, inc: Incident, new_status: str, reason: str) -> Non
     inc.status = new_status
 
 
+@router.post("/analyze", response_model=AIAnalysis)
+async def analyze_incident_text(body: IncidentAnalyzeRequest):
+    """Standalone AI triage analysis of emergency text + optional dialogue."""
+    return await ai_engine.analyze(body.text, body.dialogue, body.language)
+
+
 @router.post("", response_model=IncidentOut, status_code=201)
 async def create_incident(body: IncidentCreate, db: Session = Depends(get_db)):
     """Create an incident from a call (uses latest AI analysis)."""
@@ -108,7 +115,9 @@ async def create_incident(body: IncidentCreate, db: Session = Depends(get_db)):
         # Run analysis on the fly if it was never done
         analysis = (await ai_engine.analyze(call.text, [], call.language)).model_dump()
 
-    lat, lng, loc_text = body.latitude, body.longitude, body.location_text
+    lat = body.latitude if body.latitude is not None else analysis.get("latitude")
+    lng = body.longitude if body.longitude is not None else analysis.get("longitude")
+    loc_text = body.location_text
     pt = scenario_point_for(db, call)
     if lat is None and pt:
         lat, lng, loc_text = pt[0], pt[1], pt[2] or loc_text
@@ -116,6 +125,11 @@ async def create_incident(body: IncidentCreate, db: Session = Depends(get_db)):
         raise HTTPException(
             status_code=422,
             detail="Не указана координата: выберите точку на карте или ответьте на уточняющие вопросы",
+        )
+    if not gis_engine.in_bounds(lat, lng):
+        raise HTTPException(
+            status_code=422,
+            detail="Координата вне пределов демонстрационной области Кызылорды",
         )
 
     inc = Incident(
@@ -172,11 +186,12 @@ async def dispatch(incident_id: int, body: DispatchRequest, db: Session = Depend
     inc = db.get(Incident, incident_id)
     if inc is None:
         raise HTTPException(status_code=404, detail="Incident not found")
-    new_dispatches = await dispatch_engine.dispatch_units(db, inc, body.unit_ids)
+    new_dispatches = await dispatch_engine.dispatch_units(db, inc, body.unit_ids, mode=body.mode)
     units_out = []
     for d in new_dispatches:
-        units_out.append({"dispatch_id": d.id, "unit_id": d.unit_id, "eta_sec": d.estimated_sec, "distance_m": d.distance_m, "route_method": d.route_method})
-        await emit("unit_dispatched", {"dispatch": {k: getattr(d, k) for k in ("id", "incident_id", "unit_id", "status", "estimated_sec", "distance_m", "route_method")}, "incident_id": inc.id})
+        units_out.append({"dispatch_id": d.id, "unit_id": d.unit_id, "eta_sec": d.estimated_sec, "distance_m": d.distance_m, "route_method": d.route_method, "route_mode": d.route_mode})
+        await emit("unit_dispatched", {"dispatch": {k: getattr(d, k) for k in ("id", "incident_id", "unit_id", "status", "estimated_sec", "distance_m", "route_method", "route_mode")}, "incident_id": inc.id})
+        await emit("route_created", {"dispatch_id": d.id, "incident_id": inc.id, "unit_id": d.unit_id, "distance_m": d.distance_m, "eta_sec": d.estimated_sec, "mode": d.route_mode})
     await emit("incident_updated", incident_to_out(db, inc))
     return {"dispatched": units_out, "incident": incident_to_out(db, inc)}
 
@@ -248,8 +263,12 @@ async def route_options(incident_id: int, unit_id: int | None = None, db: Sessio
         if not rec["recommendations"]:
             raise HTTPException(status_code=409, detail="Нет доступных подразделений для расчёта маршрута")
         unit = db.get(Unit, rec["recommendations"][0]["unit_id"])
-    opts = road_graph.route_options(
-        (unit.latitude, unit.longitude), (inc.latitude, inc.longitude), blocked=sim.blocked_edges()
+    opts = await gis_engine.compare_routes(
+        (unit.latitude, unit.longitude),
+        (inc.latitude, inc.longitude),
+        blocked_edges=sim.blocked_edges(),
+        unit_speed_kmh=unit.speed_kmh,
+        sim_speed=sim.speed,
     )
     if not opts:
         raise HTTPException(status_code=422, detail="Дорожный маршрут недоступен — используйте резервный режим")
@@ -284,11 +303,26 @@ async def select_route(dispatch_id: int, body: SelectRouteRequest, db: Session =
     if unit is None:
         raise HTTPException(status_code=404, detail="Unit not found")
     dist = sum(road_graph._hav(p1[0], p1[1], p2[0], p2[1]) for p1, p2 in zip(body.points, body.points[1:]))
+    eta_val = round(dist / (unit.speed_kmh / 3.6), 0) if unit.speed_kmh else None
+    provider = "road_network_blocked" if sim.blocked_edges() else "road_network_demo"
+    route_row = Route(
+        unit_id=unit.id,
+        incident_id=d.incident_id,
+        geometry=json.dumps({"type": "LineString", "coordinates": [[p[1], p[0]] for p in body.points]}),
+        distance=round(dist, 1),
+        duration=eta_val or 0.0,
+        route_type=body.mode,
+        routing_provider=provider,
+    )
+    db.add(route_row)
+    db.flush()
     d.route_points = json.dumps(body.points)
     d.distance_m = round(dist, 1)
     d.traveled_m = 0.0
-    d.route_method = "road_network_demo"
-    d.estimated_sec = round(dist / (unit.speed_kmh / 3.6), 0) if unit.speed_kmh else None
+    d.route_method = provider
+    d.route_mode = body.mode
+    d.route_id = route_row.id
+    d.estimated_sec = eta_val
     dispatch_engine.add_event(db, d.incident_id, "route_selected", f"Маршрут {body.mode.upper()} выбран диспетчером для {unit.name}")
     db.commit()
     await emit(

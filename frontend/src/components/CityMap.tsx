@@ -1,20 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { GeoJSON, MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
+import { GeoJSON, MapContainer, Marker, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import type { GeoJsonObject } from "geojson";
-import { Crosshair, Layers } from "lucide-react";
-import { selectIncident, setPickedPoint, useApp } from "../store";
+import { Compass, Crosshair, Layers, RefreshCw, X } from "lucide-react";
+import { centerMapOnCity, dismissRecalcNotice, selectIncident, selectUnit, setPickedPoint, useApp } from "../store";
 import { CATEGORY_META, PRIORITY_META, SERVICE_META, STATUS_META } from "../types";
 import type { Category, IncidentOut, Service, UnitOut } from "../types";
 
-const CENTER: [number, number] = [44.805, 65.779];
+// Real Kyzylorda (OSM geometry in backend/app/data/city_objects.geojson):
+// city core is lat 44.79–44.86, lon 65.46–65.57 (districts + facilities + river).
+const CENTER: [number, number] = [44.824, 65.511];
 const ZOOM = 13;
 
-// Demo city extent (from backend/app/data/city_objects.geojson) — used to fit
-// the view so the city fills the map at any container size.
+// City extent — used to fit the view so the city fills the map.
 const CITY_BOUNDS: [number, number][] = [
-  [44.752, 65.645],
-  [44.858, 65.912],
+  [44.782, 65.452],
+  [44.862, 65.572],
 ];
 
 const fc = (features: unknown[]): GeoJsonObject => ({ type: "FeatureCollection", features } as unknown as GeoJsonObject);
@@ -81,7 +82,7 @@ function closureIcon() {
 
 function FlyToSelected() {
   const map = useMap();
-  const { selectedIncidentId, incidents } = useApp();
+  const { selectedIncidentId, selectedUnitId, incidents, units, mapFocusTick } = useApp();
   useEffect(() => {
     const inc = incidents.find((i) => i.id === selectedIncidentId);
     if (inc && inc.latitude != null && inc.longitude != null) {
@@ -89,6 +90,19 @@ function FlyToSelected() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedIncidentId]);
+  useEffect(() => {
+    if (selectedUnitId == null) return;
+    const u = units.find((x) => x.id === selectedUnitId);
+    if (u) {
+      map.flyTo([u.latitude, u.longitude], Math.max(map.getZoom(), 14), { duration: 0.5 });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedUnitId]);
+  useEffect(() => {
+    if (mapFocusTick > 0) {
+      map.fitBounds(L.latLngBounds(CITY_BOUNDS), { padding: [16, 16] });
+    }
+  }, [map, mapFocusTick]);
   return null;
 }
 
@@ -135,17 +149,20 @@ function ResizeHandler({ onStuck }: { onStuck?: () => void }) {
 }
 
 // Fit the city to the container once the map is alive (aspect-ratio aware).
+// Re-fits automatically if CITY_BOUNDS changes (e.g. after a geometry update),
+// so an already-open session re-centers on the real Kyzylorda without reload.
 function FitCity() {
   const map = useMap();
-  const done = useRef(false);
+  const boundsKey = CITY_BOUNDS.map((b) => b.join(",")).join("|");
+  const lastKey = useRef<string | null>(null);
   useEffect(() => {
-    if (done.current) return;
+    if (lastKey.current === boundsKey) return;
+    lastKey.current = boundsKey;
     const t = window.setTimeout(() => {
-      done.current = true;
       map.fitBounds(L.latLngBounds(CITY_BOUNDS), { padding: [12, 12] });
     }, 80);
     return () => window.clearTimeout(t);
-  }, [map]);
+  }, [map, boundsKey]);
   return null;
 }
 
@@ -183,7 +200,21 @@ function PickedMarker() {
 }
 
 export default function CityMap() {
-  const { map, incidents, units, selectedIncidentId, pickMode, pickedPoint, closures, routeOptions, selectedRouteLabel } = useApp();
+  const {
+    map,
+    incidents,
+    units,
+    selectedIncidentId,
+    selectedUnitId,
+    pickMode,
+    pickedPoint,
+    closures,
+    recalcTraces,
+    lastRecalcNotice,
+    unitLiveMeta,
+    routeOptions,
+    selectedRouteLabel,
+  } = useApp();
   const [layersOpen, setLayersOpen] = useState(false);
   const { ref: boxRef, ready } = useMapBoxReady();
   const [mapKey, setMapKey] = useState(0);
@@ -208,12 +239,16 @@ export default function CityMap() {
 
   const layers = useMemo(() => {
     const feats = map?.geojson?.features ?? [];
+    const byLayer = (f: (typeof feats)[number], target: string, kinds: string[]) =>
+      f.properties.layer === target || (!f.properties.layer && kinds.includes(f.properties.kind));
     return {
-      roads: feats.filter((f) => f.properties.layer === "roads"),
-      water: feats.filter((f) => f.properties.layer === "water"),
-      districts: feats.filter((f) => f.properties.layer === "districts"),
-      objects: feats.filter((f) => f.properties.layer === "objects"),
-      bridges: feats.filter((f) => f.properties.layer === "bridges"),
+      roads: fc(feats.filter((f) => byLayer(f, "roads", ["street", "main_avenue"]))),
+      water: fc(feats.filter((f) => byLayer(f, "water", ["river"]))),
+      districts: fc(feats.filter((f) => byLayer(f, "districts", ["district"]))),
+      objects: feats.filter((f) =>
+        byLayer(f, "objects", ["hospital", "fire_station", "police_station", "rescue_base", "infrastructure"])
+      ),
+      bridges: feats.filter((f) => byLayer(f, "bridges", ["bridge"])),
     };
   }, [map]);
 
@@ -275,13 +310,13 @@ export default function CityMap() {
 
         {vis.districts && (
           <GeoJSON
-            data={fc(layers.districts)}
+            data={layers.districts}
             style={() => ({ color: "#1c2a44", weight: 1, fillColor: "#3b82f6", fillOpacity: 0.04 })}
           />
         )}
         {vis.roads && (
           <GeoJSON
-            data={fc(layers.roads)}
+            data={layers.roads}
             style={(f: any) => ({
               color: f?.properties?.kind === "main_avenue" ? "#3b6ea5" : "#27466e",
               weight: f?.properties?.kind === "main_avenue" ? 3 : 1.8,
@@ -291,7 +326,7 @@ export default function CityMap() {
         )}
         {vis.water && (
           <GeoJSON
-            data={fc(layers.water)}
+            data={layers.water}
             style={() => ({ color: "#0e7490", weight: 14, opacity: 0.45, lineCap: "round" })}
           />
         )}
@@ -318,13 +353,31 @@ export default function CityMap() {
             );
           })}
 
+        {/* Old routes before dynamic recalculation (visually distinct) */}
+        {vis.routes &&
+          recalcTraces
+            .filter((t) => t.old_route && t.old_route.length >= 2)
+            .map((t) => (
+              <Polyline
+                key={`old-${t.dispatch_id}`}
+                positions={t.old_route}
+                pathOptions={{ color: "#f87171", weight: 3, opacity: 0.55, dashArray: "4 8" }}
+              >
+                <Tooltip sticky>
+                  Прежний маршрут ({t.unit_name}) — перекрыт ({t.closure_id})
+                </Tooltip>
+              </Polyline>
+            ))}
+
         {vis.routes &&
           activeRoutes.map((r) => (
             <Polyline
               key={r.key}
               positions={r.positions}
-              pathOptions={{ color: r.color, weight: 3, opacity: 0.9, dashArray: "8 8" }}
-            />
+              pathOptions={{ color: r.color, weight: 4, opacity: 0.92, dashArray: "10 6" }}
+            >
+              <Tooltip sticky>{r.unitName} · активный маршрут</Tooltip>
+            </Polyline>
           ))}
 
         {/* Route A/B/C comparison (SMART ROUTING) */}
@@ -397,17 +450,39 @@ export default function CityMap() {
           ))}
 
         {vis.units &&
-          units.map((u) => (
-          <Marker key={`u${u.id}`} position={[u.latitude, u.longitude]} icon={unitIcon(u)} zIndexOffset={u.status === "on_scene" ? 500 : 0}>
-            <Popup>
-              <b>{u.name}</b>
-              <br />
-              {SERVICE_META[u.type as Service]?.label} · <span style={{ color: STATUS_META[u.status]?.color }}>{STATUS_META[u.status]?.label ?? u.status}</span>
-              <br />
-              {u.status === "available" ? `База: ${u.base_latitude.toFixed(4)}, ${u.base_longitude.toFixed(4)}` : `Инцидент #${u.current_incident_id}`}
-            </Popup>
-          </Marker>
-        ))}
+          units.map((u) => {
+            const live = unitLiveMeta[u.id];
+            const isSel = u.id === selectedUnitId;
+            return (
+              <Marker
+                key={`u${u.id}`}
+                position={[u.latitude, u.longitude]}
+                icon={unitIcon(u)}
+                zIndexOffset={u.status === "on_scene" || isSel ? 600 : 100}
+                eventHandlers={{ click: () => selectUnit(u.id) }}
+              >
+                <Tooltip direction="top" offset={[0, -12]}>
+                  {u.name} · {STATUS_META[u.status]?.label ?? u.status}
+                  {live ? ` (${Math.round(live.remaining_m)}м · SIM ${Math.round(live.eta_sim_sec)}с)` : ""}
+                </Tooltip>
+                <Popup>
+                  <b>{u.name}</b> <span style={{ color: "#64748b" }}>#{u.id}</span>
+                  <br />
+                  {SERVICE_META[u.type as Service]?.label} · <span style={{ color: STATUS_META[u.status]?.color }}>{STATUS_META[u.status]?.label ?? u.status}</span>
+                  <br />
+                  {u.status === "available"
+                    ? `База: ${u.base_latitude.toFixed(4)}, ${u.base_longitude.toFixed(4)}`
+                    : `Инцидент #${u.current_incident_id}`}
+                  {live ? (
+                    <>
+                      <br />
+                      Осталось: {(live.remaining_m / 1000).toFixed(2)} км · SIM ETA ~{Math.round(live.eta_sim_sec)} с
+                    </>
+                  ) : null}
+                </Popup>
+              </Marker>
+            );
+          })}
 
         <PickedMarker />
         <FlyToSelected />
@@ -421,18 +496,27 @@ export default function CityMap() {
         </div>
       )}
 
-      {/* layer toggles (hidden by default) */}
-      <div className="absolute top-2 right-2 z-[1000]">
-        <button
-          onClick={() => setLayersOpen((v) => !v)}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-[10px] font-bold ${
-            layersOpen
-              ? "bg-cyan-500/20 border-cyan-500/60 text-cyan-200"
-              : "bg-cc-panel/90 border-cc-border text-slate-400 hover:text-cyan-300"
-          }`}
-        >
-          <Layers size={12} /> Слои
-        </button>
+      {/* top-right controls: center city + layer toggles */}
+      <div className="absolute top-2 right-2 z-[1000] flex flex-col items-end gap-1">
+        <div className="flex items-center gap-1">
+          <button
+            onClick={centerMapOnCity}
+            title="Центрировать карту на Кызылорде"
+            className="flex items-center gap-1 px-2 py-1.5 rounded border bg-cc-panel/90 border-cc-border text-slate-400 hover:text-cyan-300 text-[10px] font-bold"
+          >
+            <Compass size={12} /> Центр
+          </button>
+          <button
+            onClick={() => setLayersOpen((v) => !v)}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-[10px] font-bold ${
+              layersOpen
+                ? "bg-cyan-500/20 border-cyan-500/60 text-cyan-200"
+                : "bg-cc-panel/90 border-cc-border text-slate-400 hover:text-cyan-300"
+            }`}
+          >
+            <Layers size={12} /> Слои
+          </button>
+        </div>
         {layersOpen && (
           <div className="mt-1 bg-cc-panel/95 border border-cc-border rounded px-2.5 py-2 text-[10px] w-44">
             <div className="grid grid-cols-2 gap-x-2">
@@ -474,8 +558,23 @@ export default function CityMap() {
           ПЕРЕКРЫТИЙ ДОРОГ: {closures.length} (DEMO)
         </div>
       )}
+      {lastRecalcNotice && (
+        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-[1000] bg-amber-950/95 border border-amber-400/70 text-amber-100 text-[11px] px-3 py-1.5 rounded shadow-lg flex items-center gap-2 max-w-[90%]">
+          <RefreshCw size={13} className="text-amber-300 shrink-0 animate-spin" style={{ animationDuration: "3s" }} />
+          <span className="font-bold tracking-wider text-amber-300 shrink-0">ROUTE RECALCULATED</span>
+          <span className="truncate">{lastRecalcNotice.message}</span>
+          {lastRecalcNotice.new_eta_sec != null && (
+            <span className="font-mono text-[10px] text-cyan-300 shrink-0">
+              SIM ETA ~{Math.round(lastRecalcNotice.new_eta_sec)}с
+            </span>
+          )}
+          <button onClick={dismissRecalcNotice} className="text-amber-400 hover:text-white shrink-0">
+            <X size={12} />
+          </button>
+        </div>
+      )}
       <div className="absolute bottom-6 left-2 z-[1000] bg-cc-panel/80 border border-cc-border text-[9px] text-slate-500 px-2 py-1 rounded max-w-[46%] hidden md:block">
-        SKYNET QYZYLORDA · цифровой двойник Кызылорды · DEMO MODE — SIMULATED DATA
+        SKYNET QYZYLORDA · цифровой двойник Кызылорды · DEMO SYSTEM — NOT A REAL EMERGENCY SERVICE
       </div>
     </div>
   );

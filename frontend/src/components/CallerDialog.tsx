@@ -40,7 +40,12 @@ export default function CallerDialog() {
 
   useEffect(() => {
     if (call) {
-      setMsgs([{ role: "system", text: `Обращение #${call.id}: «${call.text}»` }]);
+      const restored: Msg[] = [{ role: "system", text: `Обращение #${call.id}: «${call.text}»` }];
+      for (const turn of call.dialogue ?? []) {
+        restored.push({ role: "dispatcher", text: turn.question });
+        restored.push({ role: "caller", text: turn.answer, topic: turn.topic, known: turn.known });
+      }
+      setMsgs(restored);
     } else {
       setMsgs([]);
     }
@@ -53,8 +58,8 @@ export default function CallerDialog() {
 
   if (!call) {
     return (
-      <div className="bg-cc-panel border border-cc-border rounded flex-1 min-h-[120px] flex items-center justify-center text-[11px] text-slate-600">
-        Выберите обращение слева для диалога с заявителем
+      <div className="bg-cc-panel border border-cc-border rounded h-[220px] shrink-0 flex items-center justify-center text-[11px] text-slate-600 px-4 text-center">
+        Выберите входящий вызов слева — здесь откроется чат с заявителем
       </div>
     );
   }
@@ -115,7 +120,7 @@ export default function CallerDialog() {
   }
 
   return (
-    <div data-tut="dialog" className="bg-cc-panel border border-cc-border rounded flex flex-col min-h-[180px] max-h-[46%]">
+    <div data-tut="dialog" className="bg-cc-panel border border-cc-border rounded flex flex-col h-[300px] min-h-[240px] shrink-0">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-cc-border">
         <MessageSquareText size={14} className="text-cyan-400" />
         <span className="text-[11px] font-bold tracking-wider text-slate-200">
@@ -159,8 +164,8 @@ export default function CallerDialog() {
         <div ref={bottomRef} />
       </div>
 
-      <div className="px-2 pb-1.5 flex flex-wrap gap-1">
-        {quick.slice(0, 4).map((q) => (
+      <div className="px-2 pb-1.5 flex flex-wrap gap-1 max-h-14 overflow-y-auto">
+        {quick.map((q) => (
           <button
             key={q}
             onClick={() => ask(q)}

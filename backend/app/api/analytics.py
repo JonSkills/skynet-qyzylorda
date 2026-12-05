@@ -37,16 +37,22 @@ def summary(db: Session = Depends(get_db)):
         arrived = [
             d
             for d in dispatches
-            if d.incident_id == i.id and d.completed_at and d.status in ("on_scene", "returned")
+            if d.incident_id == i.id and (d.arrived_at or d.completed_at) and d.status in ("on_scene", "returned")
         ]
         if arrived and i.created_at:
-            first = min(d.completed_at for d in arrived)
-            resp_times.append((first - i.created_at).total_seconds())
+            first = min((d.arrived_at or d.completed_at) for d in arrived)
+            resp_times.append(max(0.0, (first - i.created_at).total_seconds()))
     avg_response = round(sum(resp_times) / len(resp_times), 1) if resp_times else None
 
     # repeat calls: multiple calls linked to the same incident
     per_incident = Counter(c.incident_id for c in calls if c.incident_id)
     repeat_calls = sum(v - 1 for v in per_incident.values() if v > 1)
+
+    recalc_events = db.scalars(select(IncidentEvent).where(IncidentEvent.event_type == "route_recalculated")).all()
+    resolved_ids = {i.id for i in resolved}
+    completed_scenarios = len(
+        {c.scenario_id for c in calls if c.scenario_id and c.incident_id in resolved_ids}
+    )
 
     return AnalyticsSummary(
         total_incidents=total,
@@ -60,4 +66,6 @@ def summary(db: Session = Depends(get_db)):
         repeat_calls=repeat_calls,
         open_calls=sum(1 for c in calls if c.status in ("new", "in_progress")),
         total_calls=len(calls),
+        route_recalculations=len(recalc_events),
+        completed_scenarios=completed_scenarios,
     )

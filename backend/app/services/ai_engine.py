@@ -106,7 +106,7 @@ async def _call_groq(prompt: str) -> dict:
 CATEGORY_KEYWORDS: dict[str, list[str]] = {
     "fire": [
         "пожар", "горит", "дым", "пламя", "огонь", "вспыхнул", "загорелся", "загорелась",
-        "горит", "тушит", "выгорел",
+        "тушит", "выгорел",
         "өрт", "жан", "жанып", "түтін", "от шыға", "жанады", "жағып", "жанған",
     ],
     "accident": [
@@ -136,7 +136,7 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "кабель", "линия электро", "электропровод", "обрыв провода", "столб упал", "трансформатор",
         "газовая труба", "утечка газа", "газ", "треснул асфальт", "провал", "яма",
         "ливневка", "дренаж", "мусор", "контейнер", "антенна", "светофор",
-        "кабель", "газ", "сәлем", "шөгуді", "жарылды", "сыну", "өшіп",
+        "электр", "сым", "бағана", "шөгуді", "жарылды", "сыну", "өшіп",
     ],
 }
 
@@ -182,11 +182,21 @@ def _extract_location(text: str) -> str | None:
     return None
 
 
-def fallback_analyze(text: str) -> AIAnalysis:
-    """Deterministic RU/KK keyword classifier (clearly marked as fallback)."""
-    t = text
+def fallback_analyze(text: str, dialogue: list[dict] | None = None) -> AIAnalysis:
+    """Deterministic RU/KK keyword classifier (clearly marked as fallback).
+
+    Analyzes both the initial call text and any caller answers from dialogue
+    without inventing coordinates.
+    """
+    dialogue = dialogue or []
+    caller_answers = " ".join(
+        str(d.get("answer", "")).strip()
+        for d in dialogue
+        if d.get("answer") and d.get("known", True) is not False
+    )
+    t = f"{text}\n{caller_answers}".strip() if caller_answers else text
     t_l = t.lower()
-    lang = detect_language(t)
+    lang = detect_language(text)
     missing: list[str] = []
     reasoning_parts: list[str] = []
 
@@ -376,7 +386,7 @@ async def analyze(text: str, dialogue: list[dict] | None = None, language_hint: 
             return result
         except Exception as exc:  # noqa: BLE001 — any LLM failure degrades to fallback
             logger.warning("Groq AI failed, falling back to rule classifier: %s", exc)
-    fb = fallback_analyze(text)
+    fb = fallback_analyze(text, dialogue)
     if language_hint and fb.language in ("other",) and language_hint in ("ru", "kk"):
         fb.language = language_hint  # type: ignore[assignment]
     return fb

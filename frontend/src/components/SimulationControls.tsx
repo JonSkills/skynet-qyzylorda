@@ -5,10 +5,11 @@ import { pushToast, useApp } from "../store";
 
 /** Friendly per-scenario hints (id → icon + what happens). */
 const SCENARIO_META: Record<string, { icon: string; hint: string }> = {
-  fire_residential: { icon: "🔥", hint: "Звонит соседка → AI-анализ → пожарные + скорая едут по дорогам" },
-  traffic_accident: { icon: "🚗", hint: "ДТП с пострадавшими → скорая + полиция, позже дорога будет перекрыта" },
-  flood_road: { icon: "🌊", hint: "Затопление проспекта → спасатели + полиция, ограничение движения" },
-  multiple_incidents: { icon: "🎬", hint: "3 вызова подряд — не хватает бригад, решайте приоритеты" },
+  fire_residential: { icon: "🔥", hint: "Пожар → AI-анализ → пожарные + скорая по дорогам → перекрытие" },
+  traffic_accident: { icon: "🚗", hint: "ДТП с пострадавшими → скорая + полиция, обход перекрытия" },
+  flood_road: { icon: "🌊", hint: "Затопление участка → спасатели + полиция, объезд ограничения" },
+  multiple_incidents: { icon: "🎬", hint: "3 вызова подряд — конкурирующие инциденты, выбор приоритетов" },
+  route_recalc_demo: { icon: "🔄", hint: "Перекрытие проспекта во время движения → автоперестроение пути" },
 };
 
 export default function SimulationControls({ compact = false }: { compact?: boolean }) {
@@ -158,10 +159,10 @@ export default function SimulationControls({ compact = false }: { compact?: bool
         </button>
       </div>
 
-      <div>
+      <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
         <div className="text-[9px] text-slate-500 tracking-wider uppercase mb-1 flex items-center gap-1">
           <FastForward size={10} className="text-purple-400" />
-          Демо-сценарий — нажмите, чтобы запустить
+          Демо-сценарии ({scenarios.length}) — нажмите для запуска
         </div>
         <div className="grid grid-cols-2 gap-1">
           {scenarios.map((s) => {
@@ -173,13 +174,12 @@ export default function SimulationControls({ compact = false }: { compact?: bool
                 onClick={() => void startScenario(s.id)}
                 disabled={busy}
                 title={m?.hint}
-                className="text-left px-2 py-1.5 rounded bg-purple-500/10 border border-purple-500/30 hover:bg-purple-500/25 hover:border-purple-400/60 disabled:opacity-40 transition-colors"
+                className="text-left px-2 py-1 rounded bg-purple-500/10 border border-purple-500/30 hover:bg-purple-500/25 hover:border-purple-400/60 disabled:opacity-40 transition-colors"
               >
-                <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
-                  <span className="text-sm leading-none">{m?.icon ?? "🎬"}</span>
+                <div className="flex items-center gap-1 text-[10px] font-bold text-purple-200">
+                  <span className="text-xs leading-none">{m?.icon ?? "🎬"}</span>
                   <span className="truncate">{s.name.replace(/^Сценарий \d+ · /, "")}</span>
                 </div>
-                <div className="text-[9px] text-slate-500 leading-tight mt-0.5 line-clamp-2">{m?.hint ?? ""}</div>
               </button>
             );
           })}
@@ -188,13 +188,13 @@ export default function SimulationControls({ compact = false }: { compact?: bool
 
       <button
         onClick={resetDemo}
-        className="flex items-center justify-center gap-1 py-1 rounded bg-red-600/15 border border-red-500/40 text-red-300 text-[10px] font-bold hover:bg-red-600/25"
+        className="flex items-center justify-center gap-1 py-1 rounded bg-red-600/15 border border-red-500/40 text-red-300 text-[10px] font-bold hover:bg-red-600/25 shrink-0"
       >
         <Trash2 size={11} /> RESET DEMO — очистить всё
       </button>
 
-      <div className="text-[8px] text-slate-600 leading-tight">
-        DEMO MODE — симулированные данные. Не является действующей службой 112 и не предназначен для реальных вызовов.
+      <div className="text-[8px] text-slate-500 leading-tight shrink-0">
+        DEMO SYSTEM — NOT A REAL EMERGENCY SERVICE. Симулированные данные.
       </div>
     </div>
   );

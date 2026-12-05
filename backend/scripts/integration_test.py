@@ -174,8 +174,8 @@ def simulate_accident():
     check("accident caller reply", ok and (rep or {}).get("answer"), f"code={code}")
 
     code, inc, ok = req("POST", "/api/incidents",
-                        {"call_id": call["id"], "latitude": 44.8005, "longitude": 65.7780,
-                         "location_text": "пересечение ул. Гагарина и Достык (DEMO)"}, expect=201)
+                        {"call_id": call["id"], "latitude": 44.852858, "longitude": 65.549127,
+                         "location_text": "ул. Достык, 45 (DEMO)"}, expect=201)
     check("create accident incident (user-picked point)", ok and inc.get("id"), f"code={code} {str(inc)[:120]}")
     if not ok:
         return
@@ -254,7 +254,7 @@ def simulate_multiple():
     print("\n=== SCENARIO: MULTIPLE INCIDENTS (scenario engine) ===")
     code, sc, ok = req("GET", "/api/scenarios")
     ids = [s["id"] for s in (sc or [])]
-    check("4 scenarios listed", len(ids) == 4, str(ids))
+    check("5 scenarios listed", len(ids) >= 5, str(ids))
     code, st, ok = req("POST", "/api/scenarios/multiple_incidents/start")
     check("start multiple scenario", ok and (st or {}).get("started"), f"code={code} {str(st)[:160]}")
     if not ok:

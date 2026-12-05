@@ -177,7 +177,7 @@ def main() -> None:
     river = river_points()
     features.append({
         "type": "Feature",
-        "properties": {"kind": "river", "name": "Сырдарья (демо-геометрия)"},
+        "properties": {"layer": "water", "kind": "river", "name": "Сырдарья (демо-геометрия)", "demo": True},
         "geometry": {"type": "LineString", "coordinates": river},
     })
 
@@ -202,7 +202,7 @@ def main() -> None:
     for idx, (blng, blat) in enumerate(bridges, 1):
         features.append({
             "type": "Feature",
-            "properties": {"kind": "bridge", "name": f"Мост через Сырдарью №{idx} (DEMO)"},
+            "properties": {"layer": "bridges", "kind": "bridge", "name": f"Мост через Сырдарью №{idx} (DEMO)", "demo": True},
             "geometry": {"type": "Point", "coordinates": [round(blng, 6), round(blat, 6)]},
         })
 
@@ -217,7 +217,7 @@ def main() -> None:
                 continue
             features.append({
                 "type": "Feature",
-                "properties": {"kind": kind, "name": name or "улица (сетка, DEMO)"},
+                "properties": {"layer": "roads", "kind": kind, "name": name or "улица (сетка, DEMO)", "demo": True},
                 "geometry": {"type": "LineString", "coordinates": piece},
             })
             road_feats += 1
@@ -234,7 +234,7 @@ def main() -> None:
         ring = [[round(x, 6), round(y, 6)] for x, y in poly] + [[round(poly[0][0], 6), round(poly[0][1], 6)]]
         features.append({
             "type": "Feature",
-            "properties": {"kind": "district", "name": name},
+            "properties": {"layer": "districts", "kind": "district", "name": name, "demo": True},
             "geometry": {"type": "Polygon", "coordinates": [ring]},
         })
 
@@ -256,7 +256,7 @@ def main() -> None:
     for kind, name, c in facilities:
         features.append({
             "type": "Feature",
-            "properties": {"kind": kind, "name": name},
+            "properties": {"layer": "objects", "kind": kind, "name": name, "demo": True},
             "geometry": {"type": "Point", "coordinates": [round(c[0], 6), round(c[1], 6)]},
         })
 

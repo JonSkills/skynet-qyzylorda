@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import SessionLocal
-from ..models import Call, Caller, Dispatch, Incident, Unit
+from ..models import Call, Caller, Dispatch, Incident, RoadClosure, Route, Unit
 from ..ws import emit
 from . import gis_engine
 from .caller_engine import make_dialogue_state, patch_facts
@@ -131,8 +131,10 @@ class SimulationEngine:
         from .road_graph import _canon, edges_near
 
         found = edges_near(lng, lat, radius_m)
+        if not found and radius_m < 220.0:
+            found = edges_near(lng, lat, 220.0)
         if not found:
-            logger.warning("close_road: no road edges within %.0fm of (%.5f, %.5f)", radius_m, lat, lng)
+            logger.warning("close_road: no road edges within 220m of (%.5f, %.5f)", lat, lng)
             return None
         new_keys: set = set()
         geo: list = []
@@ -153,8 +155,44 @@ class SimulationEngine:
             "created_at_clock": round(self.clock, 1),
         }
         self.closures.append(closure)
+        # Persist closure in DB for auditability
+        db_cl: Session = SessionLocal()
+        try:
+            db_cl.merge(
+                RoadClosure(
+                    id=closure["id"],
+                    geometry=json.dumps({"point": closure["point"], "geo": geo}),
+                    reason=message[:300],
+                    source=source,
+                    is_simulated=True,
+                    active=True,
+                )
+            )
+            db_cl.commit()
+        except Exception:  # noqa: BLE001
+            db_cl.rollback()
+        finally:
+            db_cl.close()
+
         logger.info("road closure %s: %d edges (%s)", closure["id"], len(new_keys), source)
+        # Журнал событий: фиксируем перекрытие (видимо в нижней панели)
+        from .dispatch_engine import add_event
+
+        db_ev: Session = SessionLocal()
+        try:
+            add_event(
+                db_ev,
+                None,
+                "road_closure",
+                f"ПЕРЕКРЫТИЕ ДОРОГИ {closure['id']} (DEMO, {source}): {message[:140]}",
+            )
+            db_ev.commit()
+        except Exception:  # noqa: BLE001
+            db_ev.rollback()
+        finally:
+            db_ev.close()
         await emit("road_closure", {"closure": closure})
+        await emit("road_closure_added", {"closure": closure})
         recalc = await self._recalc_affected(closure)
         return {"closure": closure, "recalculated": recalc}
 
@@ -195,11 +233,25 @@ class SimulationEngine:
                 )
                 if not route["method"].startswith("road_network"):
                     continue  # no road alternative available — keep old route
+                eta_new = round(route["distance_m"] / (unit.speed_kmh / 3.6), 0) if unit.speed_kmh else None
+                route_row = Route(
+                    unit_id=unit.id,
+                    incident_id=inc.id,
+                    geometry=json.dumps({"type": "LineString", "coordinates": [[p[1], p[0]] for p in route["points"]]}),
+                    distance=round(route["distance_m"], 1),
+                    duration=eta_new or 0.0,
+                    route_type="fastest",
+                    routing_provider="road_network_blocked",
+                )
+                db.add(route_row)
+                db.flush()
                 d.route_points = json.dumps(route["points"])
                 d.distance_m = round(route["distance_m"], 1)
                 d.traveled_m = 0.0
                 d.route_method = "road_network_blocked"
-                d.estimated_sec = round(route["distance_m"] / (unit.speed_kmh / 3.6), 0) if unit.speed_kmh else None
+                d.route_mode = "fastest"
+                d.route_id = route_row.id
+                d.estimated_sec = eta_new
                 rec = {
                     "dispatch_id": d.id,
                     "unit_id": unit.id,
@@ -213,6 +265,7 @@ class SimulationEngine:
                     "new_distance_m": round(route["distance_m"], 1),
                     "old_eta_sec": round(old_eta, 1) if old_eta is not None else None,
                     "new_eta_sec": d.estimated_sec,
+                    "new_eta_sim_sec": round(d.estimated_sec / max(1, self.speed), 1) if d.estimated_sec is not None else None,
                     "message": f"{unit.name}: маршрут пересчитан — перекрытие {closure['id']} (DEMO)",
                 }
                 out.append(rec)
@@ -279,6 +332,7 @@ class SimulationEngine:
                         }
                     )
                 else:
+                    rem_m = max(0.0, total - d.traveled_m)
                     moved.append(
                         {
                             "unit_id": unit.id,
@@ -287,7 +341,9 @@ class SimulationEngine:
                             "lat": round(unit.latitude, 6),
                             "lng": round(unit.longitude, 6),
                             "progress": round(progress, 4),
+                            "remaining_m": round(rem_m, 1),
                             "eta_sec": round(eta_left, 0),
+                            "eta_sim_sec": round(eta_left / max(1, self.speed), 1),
                         }
                     )
             db.commit()
@@ -334,6 +390,11 @@ class SimulationEngine:
             db.commit()
             db.refresh(call)
             await emit("new_call", _call_out_stub(db, call))
+            # авто-анализ, как у свободных вызовов (lazy import: scenario_engine
+            # импортирует simulation_engine)
+            from .scenario_engine import attach_analysis
+
+            await attach_analysis(db, call)
         elif t == "caller_update":
             call = None
             if p.get("call_id"):
@@ -376,6 +437,11 @@ class SimulationEngine:
                     Incident.status.in_(["dispatched", "responding"]),
                 )
             ).first()
+            if inc is None:
+                # Fallback if category differed slightly: pick any active incident with en_route units
+                en_any = db.scalars(select(Dispatch).where(Dispatch.status == "en_route")).first()
+                if en_any:
+                    inc = db.get(Incident, en_any.incident_id)
             if inc:
                 en_route = db.scalars(
                     select(Dispatch).where(Dispatch.incident_id == inc.id, Dispatch.status == "en_route")

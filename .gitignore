@@ -20,3 +20,9 @@ Thumbs.db
 
 # Local artifacts
 backend/app/data/overpass_raw.json
+*.db.bak*
+*.synthetic_backup
+tmp_geo/
+raport2_image1.png
+raport2_image2.png
+.operator-notes.md
