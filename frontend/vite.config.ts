@@ -12,6 +12,9 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss()],
     server: {
       port: 5173,
+      // Разрешаем любые Host-заголовки в dev — нужно для публичного
+      // Cloudflare-туннеля (домен *.trycloudflare.com приходит как Host).
+      allowedHosts: true,
       proxy: {
         "/api": { target, changeOrigin: true },
         "/ws": { target: wsTarget, ws: true },
