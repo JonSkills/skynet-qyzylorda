@@ -14,7 +14,7 @@ services:
       - key: GROQ_API_KEY
         sync: false
       - key: CORS_ORIGINS
-        sync: false
+        value: "http://localhost:5173,http://127.0.0.1:5173,https://skynet-qyzylorda-web.onrender.com"
 
   - type: web
     name: skynet-qyzylorda-web
@@ -23,6 +23,14 @@ services:
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
     routes:
+      # /api и /ws — на бэкенд (полный URL допустим в Destination)
+      - type: rewrite
+        source: /api/*
+        destination: https://skynet-qyzylorda-api.onrender.com/api/*
+      - type: rewrite
+        source: /ws/*
+        destination: https://skynet-qyzylorda-api.onrender.com/ws/*
+      # SPA fallback
       - type: rewrite
         source: /*
         destination: /index.html

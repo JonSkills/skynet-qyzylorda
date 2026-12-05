@@ -21,7 +21,9 @@ function scheduleReconnect() {
 
 function startPolling() {
   if (pollTimer !== null) return;
-  pushToast("warn", "WebSocket недоступен — включён резервный режим опроса (polling 3s)");
+  if (import.meta.env.DEV) {
+    pushToast("warn", "WebSocket недоступен — включён резервный режим опроса (polling 3s)");
+  }
   pollTimer = window.setInterval(async () => {
     try {
       const sync = await api.sim.sync();
